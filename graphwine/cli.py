@@ -28,6 +28,8 @@ class G:
         self.out, self.inn = defaultdict(list), defaultdict(list)
         for r in con.execute("select * from edges"):
             e = dict(r)
+            e["req"] = frozenset(x for x in (e.get("req") or "").split(",") if x)
+            e["off"] = frozenset(x for x in (e.get("off") or "").split(",") if x)
             self.out[e["src"]].append(e)
             self.inn[e["dst"]].append(e)
         self.c = {r["id"]: dict(r) for r in con.execute("select * from containers")}
@@ -370,18 +372,29 @@ def cmd_ls(args):
 
 def walk(g, i, side, depth, kinds=FLOW):
     """BFS up (side='src') or down (side='dst'); returns {id: (dist, via_edge)}."""
+    # state = (node, the gate of the edge we came along): a caller that passes a flag as false doesn't reach a call
+    # that only runs when the flag is set (up: edge.off vs the req of the edge below; down: edge.req vs off above)
     seen = {i: (0, None)}
-    q = deque([i])
+    states = {(i, frozenset())}
+    q = deque([(i, frozenset(), 0)])
     while q:
-        x = q.popleft()
-        d = seen[x][0]
+        x, gate, d = q.popleft()
         if depth and d >= depth:
             continue
         for e in (g.inn[x] if side == "src" else g.out[x]):
             y = e[side]
-            if e["kind"] in kinds and y not in seen:
-                seen[y] = (d + (0 if e["kind"] == "dispatch" else 1), e)
-                q.append(y)
+            if e["kind"] not in kinds:
+                continue
+            if gate and (e.get("off", ()) if side == "src" else e.get("req", ())) & gate:
+                continue
+            nd = d + (0 if e["kind"] == "dispatch" else 1)
+            ng = e.get("req", frozenset()) if side == "src" else e.get("off", frozenset())
+            if (y, ng) in states:
+                continue
+            states.add((y, ng))
+            if y not in seen or seen[y][0] > nd:
+                seen[y] = (nd, e)
+            q.append((y, ng, nd))
     return seen
 
 

@@ -1,0 +1,7 @@
+task	arm	run	tokens	calls	ms	score	note
+CAL	gw	1	134797	0	1320	-	per-arm calibration
+CAL	gfy	1	134937	0	1900	-	per-arm calibration
+CAL	base	1	134384	0	1342	-	per-arm calibration
+Q1	gw	1	140220	1	9483	partial	6/6 callers, 8/8 entries + false MCP import-activities (tool before flag gates)
+Q1	gfy	1	143818	4	22233	partial	6/6 callers, 8/8 entries + false MCP import-activities
+Q1	base	1	155577	11	45060	full	6/6 callers, 8/8 entries, ruled out import-activities

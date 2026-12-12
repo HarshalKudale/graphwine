@@ -830,6 +830,23 @@ class _Body:
         self.ext = ext
         self.calls, self.locals, self.throws, self.returns = [], {}, [], []
 
+    def guards_of(self, n, stop):
+        """Names that must be truthy for this call to run: if (a && b === true) {...}, for (x of list), a && call()."""
+        out, prev, p = [], n, n.parent
+        while p is not None and p != stop:
+            if p.type == "if_statement" and _within(prev, p.child_by_field_name("consequence")):
+                out += _truthy(p.child_by_field_name("condition"))
+            elif p.type == "for_in_statement" and _within(prev, p.child_by_field_name("body")) and \
+                    any(x.type == "of" for x in p.children):
+                out += _truthy(p.child_by_field_name("right"))
+            elif p.type == "binary_expression" and _t(p.child_by_field_name("operator")) == "&&" and \
+                    _within(prev, p.child_by_field_name("right")):
+                out += _truthy(p.child_by_field_name("left"))
+            elif p.type in FUNCS:
+                break
+            prev, p = p, p.parent
+        return sorted(set(out))
+
     def cond_of(self, n, stop):
         p = n.parent
         while p is not None and p != stop:
@@ -994,8 +1011,12 @@ class _Body:
                     name, r = "", ["other"]
                 if name:
                     at = fn.child_by_field_name("property") if fn is not None and fn.type == "member_expression" else None
+                    op = _opts(args)
+                    g = self.guards_of(c, stop)
+                    if g:
+                        op["_req"] = g
                     self.calls.append([name, r, argc, (at or c).start_point[0] + 1, self.cond_of(c, stop), _arg0(args), _args(args), a0t,
-                                       _opts(args)])
+                                       op])
             elif ty == "new_expression":
                 args = c.child_by_field_name("arguments")
                 tn = _t(c.child_by_field_name("constructor"))
@@ -1131,6 +1152,33 @@ def _raw(args):
     return out
 
 
+def _within(n, outer):
+    return outer is not None and outer.start_byte <= n.start_byte and n.end_byte <= outer.end_byte
+
+
+def _truthy(c):
+    """a && b.length && c === true && (d?.length > 0) -> ['a', 'b', 'c', 'd']."""
+    while c is not None and c.type == "parenthesized_expression" and c.named_children:
+        c = c.named_children[0]
+    if c is None:
+        return []
+    if c.type == "identifier":
+        return [_t(c)]
+    if c.type == "member_expression" and _t(c.child_by_field_name("property")) == "length":
+        o = c.child_by_field_name("object")
+        return [_t(o)] if o is not None and o.type == "identifier" else []
+    if c.type == "binary_expression":
+        op = _t(c.child_by_field_name("operator"))
+        l, r = c.child_by_field_name("left"), c.child_by_field_name("right")
+        if op == "&&":
+            return _truthy(l) + _truthy(r)
+        if op in ("===", "==") and _t(r) == "true":
+            return _truthy(l)
+        if op in (">", "!==", "!=") and _t(r) == "0":
+            return _truthy(l)
+    return []
+
+
 def _opts(args):
     """String values of object-literal arguments: { method: 'POST', topic: 'orders' } -> dict."""
     if args is None:
@@ -1148,6 +1196,12 @@ def _opts(args):
                         out[k] = s if s is not None else "{" + re.sub(r"\s+", " ", _t(v))[:60] + "}"
                 elif p.type == "shorthand_property_identifier" and _t(p) in ("method", "url", "uri", "endpoint", "href", "topic", "queue", "path"):
                     out[_t(p)] = "{" + _t(p) + "}"
+    if args.named_children and args.named_children[0].type == "object":  # keys passed as false, null or []
+        off = [k for k, v in _pairs(args.named_children[0]).items()
+               if v is not None and (v.type in ("false", "null", "undefined") or _t(v) in ("0", "''", '""') or
+                                     (v.type == "array" and not v.named_children))]
+        if off:
+            out["_off"] = sorted(off)
     nested = _nested(args.named_children[0]) if args.named_children else []
     if nested:
         out["_nested"] = nested

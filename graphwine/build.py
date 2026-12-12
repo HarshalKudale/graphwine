@@ -15,7 +15,7 @@ from . import java, node, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "19"  # extractor output version; a change re-parses every file
+XV = "20"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -81,7 +81,8 @@ def connect(root):
     os.makedirs(os.path.join(root, ".graphwine"), exist_ok=True)
     con = sqlite3.connect(db_path(root))
     con.executescript(SCHEMA)
-    for alt in ("alter table edges add column via text", "alter table sites add column tgt text"):
+    for alt in ("alter table edges add column via text", "alter table sites add column tgt text",
+                "alter table edges add column req text", "alter table edges add column off text"):
         try:
             con.execute(alt)
         except sqlite3.OperationalError:
@@ -546,6 +547,7 @@ class Graph(TSMixin):
                     if base and base[0] == "name" and base[1] in pnames:
                         self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
         self.sites = set()
+        self.gates = defaultdict(list)
         self._ts_sites = []
         self.ts_names = defaultdict(list)
         for (nm, _), ks in names.items():
@@ -565,6 +567,9 @@ class Graph(TSMixin):
                 if done:
                     self.resolved += 1
                     self.sites.add((n["file"], line, name, self._tgt or ""))
+                    op = c[8] if len(c) > 8 and isinstance(c[8], dict) else {}
+                    if self._tgt:  # what must hold for this call to run, and what it passes as false or empty
+                        self.gates[(key, self._tgt)].append((frozenset(op.get("_req", ())), frozenset(op.get("_off", ()))))
                 else:
                     self.unresolved += 1
                 if done and r[0] in ("none", "this") and self.refl:
@@ -860,15 +865,23 @@ class Graph(TSMixin):
         flow = lambda k: [e["dst"] for e in out[k] if self.nodes[e["dst"]]["kind"] != "test"]
         # per-entry maps, merged by key into the vine
         reach = defaultdict(set)
+        for e in self.edges.values():  # a call that only runs when a flag is set can't run from a caller that passes it false
+            gs = self.gates.get((e["src"], e["dst"]))
+            e["req"] = frozenset.intersection(*[g[0] for g in gs]) if gs else frozenset()
+            e["off"] = frozenset.intersection(*[g[1] for g in gs]) if gs else frozenset()
         for ek in self.entry:
-            seen, q = {ek}, deque([ek])
+            seen, q = {(ek, frozenset())}, deque([(ek, frozenset())])
             while q:
-                x = q.popleft()
-                for y in flow(x):
-                    if y not in seen:
-                        seen.add(y)
-                        q.append(y)
-            for x in seen:
+                x, off = q.popleft()
+                for e in out[x]:
+                    y = e["dst"]
+                    if self.nodes[y]["kind"] == "test" or (off and e["req"] & off):
+                        continue
+                    st = (y, e["off"])
+                    if st not in seen:
+                        seen.add(st)
+                        q.append(st)
+            for x, _ in seen:
                 reach[x].add(ek)
         # a shared module's own main() or a callback that does nothing here is not this service's entry point
         for ek, (kind, _) in list(self.entry.items()):
@@ -1019,9 +1032,9 @@ class Graph(TSMixin):
             except sqlite3.OperationalError:
                 pass
         for e in edges:
-            con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via) values(?,?,?,?,?,?,?,?)",
+            con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via,req,off) values(?,?,?,?,?,?,?,?,?,?)",
                         (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"],
-                         ids.get(e.get("via"), "")))
+                         ids.get(e.get("via"), ""), ",".join(sorted(e.get("req", ()))), ",".join(sorted(e.get("off", ())))))
         con.executemany("insert into sites(file, line, name, tgt) values(?,?,?,?)",
                         [(rel(f), ln, nm, ids.get(tk, tk)) for f, ln, nm, tk in self.sites])
         rcount = Counter(e for x in reach for e in reach[x])
