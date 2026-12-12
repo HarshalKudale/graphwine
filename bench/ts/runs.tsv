@@ -43,3 +43,13 @@ Q10	base	1	153212	11	40209	full
 Q11	gw	1	142880	4	17422	full
 Q11	gfy	1	142992	4	20525	full
 Q11	base	1	146897	6	26005	full
+Q11	gw	2	142874	3	18476	full	after stack shows args and passed checks
+Q12	gw	1	140684	3	11023	full
+Q12	gfy	1	151213	9	35312	full	153 incl. aliases, 139 handlers
+Q12	base	1	152010	5	26386	full	139 handlers, 153 with aliases
+Q13	gw	1	149310	4	24656	full
+Q13	gfy	1	149396	4	24630	full
+Q13	base	1	148171	5	28855	full
+Q14	gw	1	170962	9	46913	full
+Q14	gfy	1	154077	6	34808	full
+Q14	base	1	155317	6	32454	full

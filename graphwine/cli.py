@@ -1087,6 +1087,9 @@ def cmd_ext(args):
     q = " ".join(args.q or []).lower()
     by = defaultdict(lambda: defaultdict(set))
     ents = defaultdict(set)
+    who = defaultdict(set)          # (sub, grp) -> calling classes
+    alts = defaultdict(set)         # (sub, grp) -> other base URLs the same calls can go to
+    site = defaultdict(list)        # (sub, grp, op) -> [(caller, file:line)]
     for i, v in g.n.items():
         if v["kind"] != "ext":
             continue
@@ -1099,8 +1102,26 @@ def cmd_ext(args):
             url = v["label"].split(" ", 2)[-1] if v["label"].count(" ") >= 2 else ""
             hm = re.match(r"(https?://[^/{?]+|\{(?:[^{}]|\{[^{}]*\})*\}|[^/]*\{[^}]*\})", url)
             grp, op = (hm.group(1) if hm else "HTTP"), v["label"][5:]
+            for a in v["tags"].get("alts", []):
+                am = re.match(r"https?://[^/{?]+", a)
+                if am and am.group(0) != grp:
+                    alts[(sub, grp)].add(am.group(0))
+            for e in g.inn[i]:
+                s = g.n.get(e["src"])
+                if not s or s["kind"] == "ext":
+                    continue
+                nm = s["name"]
+                who[(sub, grp)].add(nm.rsplit(".", 1)[0] if "." in nm else nm)
+                site[(sub, grp, op)].append((nm, g.path(s["file"], e["line"], short=True)))
         by[sub][grp].add(op)
         ents[(sub, grp)] |= set(v["entries"])
+
+    def short_op(grp, op):
+        o = op.replace(grp, "", 1) if grp.startswith("http") else op
+        return re.sub(r"\{(\w+)\.toString\(\)\}", r"{\1}", o)
+
+    nall = sum(len(o) for grps in by.values() for o in grps.values())
+    detail = q and nall <= 60
     lines = []
     for sub in sorted(by):
         grps = by[sub]
@@ -1110,9 +1131,20 @@ def cmd_ext(args):
         shown, more = cap(rows, args, 40)
         for k in shown:
             ops = sorted(grps[k])
-            lines.append(f"  {k}  {', '.join(ops[:6])}{f' +{len(ops) - 6}' if len(ops) > 6 else ''}  <- {len(ents[(sub, k)])} entry points")
+            by_cls = (f" (or {', '.join(sorted(alts[(sub, k)]))})" if alts[(sub, k)] else "") + \
+                (f"  by {', '.join(sorted(who[(sub, k)]))}" if who[(sub, k)] else "")
+            if detail and sub == "http":
+                lines.append(f"  {k}{by_cls}  <- {len(ents[(sub, k)])} entry points")
+                for o in ops:
+                    calls = "; ".join(f"{n} {p}" for n, p in sorted(set(site[(sub, k, o)]))) or "?"
+                    lines.append(f"      {short_op(k, o)}  <- {calls}")
+                continue
+            so = [short_op(k, o) for o in ops]
+            lines.append(f"  {k}{by_cls}  {', '.join(so[:6])}{f' +{len(so) - 6}' if len(so) > 6 else ''}  <- {len(ents[(sub, k)])} entry points")
         if more:
             lines.append(more)
+    if not q and "http" in by:
+        lines.append("(gw ext http: each HTTP call with its calling method and file:line)")
     emit(args, {s: {k: sorted(o) for k, o in grps.items()} for s, grps in by.items()},
          "\n".join(lines) or "no external calls found" + (f" matching '{q}'" if q else ""))
 

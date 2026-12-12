@@ -451,6 +451,10 @@ class TSMixin:
             if v and " | " in v:
                 alts = v.split(" | ")
                 v = next((a for a in alts if re.match(r"https?://", a)), alts[0])
+                if re.match(r"https?://", v):  # remember the other bases, so the HTTP target can name them
+                    if not hasattr(self, "url_alts"):
+                        self.url_alts = {}
+                    self.url_alts.setdefault(v, set()).update(a for a in alts if a != v and re.match(r"https?://", a))
             out.append(v if v else "{" + x + "}")
         return "".join(out)
 

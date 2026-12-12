@@ -15,7 +15,7 @@ from . import java, node, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "21"  # extractor output version; a change re-parses every file
+XV = "22"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -350,6 +350,14 @@ class Graph(TSMixin):
                     "throws": m["throws"], "lib": t["lib"], "m": m, "t": t, "facts": [],
                     "tags": [a[0] for a in m["annots"]],
                 }
+
+    def alt_bases(self, n):
+        """For an HTTP target whose base URL is one of several (a field set to the free or the pro API):
+        the other bases, as {"alts": [...]}."""
+        if n["kind"] != "ext" or n["sub"] != "http" or not getattr(self, "url_alts", None):
+            return {}
+        alts = sorted({a for b, o in self.url_alts.items() if b in n["label"] for a in o})
+        return {"alts": alts} if alts else {}
 
     def ext_node(self, key, sub, label, owner="", short=None):
         if key not in self.nodes:
@@ -1030,7 +1038,7 @@ class Graph(TSMixin):
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), "inherited": n.get("inherited", []),
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), "inherited": n.get("inherited", []),
                                      "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",
