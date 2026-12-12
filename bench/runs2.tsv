@@ -1,0 +1,92 @@
+task	arm	run	tokens	calls	ms	score	note
+CAL	gw	1	134509	0	3207	-	per-arm calibration
+CAL	gfy	1	134706	0	4382	-	per-arm calibration
+CAL	base	1	134167	0	4248	-	per-arm calibration
+T1	gw	1	139055	1	7447	full	3/3 callers, 4/4 entries
+T2	gw	1	143124	3	18121	full	3 db + redis get/set + encoder + JWT + login log
+T3	gw	1	138225	1	4454	full	5/5 endpoints, 4/4 call sites
+T4	gw	1	138407	1	5403	full	8/8 with types
+T5	gw	1	138015	1	4363	full	3 hops, :41, :56
+T6	gw	1	139945	2	8870	full	8/8 writes
+T7	gw	1	139622	3	9327	full	5/5, dead :145 excluded
+T8	gw	1	140974	3	13116	full	12/12 + filter
+T9	gw	1	140326	2	9986	full	yml:28, field, 3 fns, 7 endpoints + filter
+T10	gw	1	139427	2	11124	full	3/3 functions, endpoints right
+T11	gw	1	142687	5	142599	full	right; stray cat on stdin stalled ~2 min
+T12	gw	1	139674	2	7530	full	160, 2/2
+T13	gw	1	138674	3	7316	full	login :108, isEnabled/status!=1, POST /admin/login
+T1	gfy	1	143598	4	21013	full	3 callers, 4 entries
+T2	gfy	1	157245	8	41904	full	
+T3	gfy	1	141978	4	16025	full	
+T4	gfy	1	138961	2	7256	full	
+T5	gfy	1	142135	3	12585	full	chain found no path; read source
+T6	gfy	1	142609	3	14636	full	
+T7	gfy	1	142636	4	16789	full	
+T8	gfy	1	152529	8	32327	full	rg fallback; graphify could not resolve set/del
+T9	gfy	1	149023	7	30119	full	
+T10	gfy	1	144876	5	24740	full	
+T11	gfy	1	141659	3	19616	full	
+T12	gfy	1	144620	4	19913	full	
+T13	gfy	1	143156	3	14539	full	
+T1	base	1	143889	3	14576	full	
+T2	base	1	158024	7	35644	full	
+T3	base	1	142667	3	11178	full	
+T4	base	1	137793	1	4753	full	
+T5	base	1	141379	2	7314	full	
+T6	base	1	142741	3	13783	full	
+T7	base	1	143980	4	13783	full	
+T8	base	1	151403	7	27119	full	
+T9	base	1	146737	5	22226	full	
+T10	base	1	160389	3	19466	full	
+T11	base	1	139228	1	7547	full	
+T12	base	1	141137	5	14966	full	
+T13	base	1	140308	3	11184	full	
+T11	gw	2	140949	3	17029	full	no stall; 3 calls
+T1	gw	2	139029	1	7302	full	
+T2	gw	2	142852	3	19316	full	
+T3	gw	2	138424	1	5709	full	
+T4	gw	2	138298	1	5268	full	compact ls
+T5	gw	2	138243	1	4843	full	
+T6	gw	2	140342	2	9996	full	
+T7	gw	2	139861	3	10609	full	
+T8	gw	2	141514	3	13658	full	
+T9	gw	2	140464	2	11180	full	agent unsure why updateStatus reaches delAdmin
+T10	gw	2	139546	2	9928	full	
+T11	gw	3	140290	2	12295	full	richer stack output
+T12	gw	2	138944	2	7019	full	
+T13	gw	2	138679	3	7474	full	
+T1	base	2	9370	3	16776	full	
+T2	base	2	31094	12	48092	full	
+T3	base	2	8290	3	12700	full	
+T4	base	2	3749	1	5768	full	
+T5	base	2	5825	1	5609	full	
+T6	base	2	8902	3	15770	full	
+T7	base	2	9522	3	11354	full	
+T8	base	2	22326	6	28424	full	
+T9	base	2	12102	5	22716	full	
+T10	base	2	15625	5	24961	full	
+T11	base	2	6950	2	16358	full	
+T12	base	2	6162	3	14148	full	
+T13	base	2	6027	3	10517	full	
+T4	gw	3	3784	1	5734	full	compact ls
+T9	gw	3	4626	1	9095	full	uses with called-by
+T11	gw	4	5272	1	12456	full	enriched stack
+T1	gfy	2	8146	4	19673	full	graph missed controller caller; grep filled in
+T2	gfy	2	15975	8	45272	full	
+T3	gfy	2	8817	4	17066	full	
+T4	gfy	2	4328	2	9460	full	
+T5	gfy	2	7675	2	10319	full	
+T6	gfy	2	9687	3	16213	full	
+T7	gfy	2	9220	4	17436	full	says six, lists the right five
+T8	gfy	2	22713	9	53547	full	
+T9	gfy	2	12082	5	24168	full	
+T10	gfy	2	11938	6	29855	full	
+T11	gfy	2	6764	3	18343	full	
+T12	gfy	2	9473	5	21229	full	
+T13	gfy	2	10129	4	16660	full	
+T4	gw	4	138196	1	4379	full	
+T4	gw	5	138304	1	5166	full	
+T4	base	3	137781	1	4278	full	
+T11	gw	5	140347	2	14266	full	
+T11	gw	6	139836	1	11741	full	
+T11	base	3	140461	3	14223	full	

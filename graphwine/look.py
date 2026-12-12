@@ -63,7 +63,17 @@ class Locator:
         return ("cls", cb[2]) if cb else (None, None)
 
 
-def ent_labels(g, i, k=3):
+def call_sites(g, i, k=5):
+    """Who calls i (through interface dispatch too), as 'Caller.fn :line'."""
+    rel = {i} | {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
+    ss = sorted({(g.n[e["src"]]["short"], e["line"]) for r in rel for e in g.inn[r]
+                 if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: (x[1] or 0))
+    if not ss:
+        return ""
+    return "      ← called by " + ", ".join(f"{n} :{l}" for n, l in ss[:k]) + (f" +{len(ss) - k}" if len(ss) > k else "")
+
+
+def ent_labels(g, i, k=6):
     es = sorted(g.n[i]["entries"], key=lambda e: (g.ent.get(e, {}).get("kind", "") != "http", g.n[e]["label"]))
     labs = [g.n[e]["label"] for e in es if e != i]
     if not labs:
@@ -88,6 +98,9 @@ def group(g, hits, all_=False, per=2, max_fns=20, skip=None):
         lines.append(f"  {v['name']} {i}{g.tag(i)}  {g.path(v['file'], v['line'], short=True)}{ent_labels(g, i)}")
         for ln, t in fns[i][: (None if all_ else per)]:
             lines.append(f"      :{ln}  {t[:110]}")
+        cs = call_sites(g, i)
+        if cs and v["kind"] != "entry":
+            lines.append(cs)
         if not all_ and len(fns[i]) > per:
             lines.append(f"      +{len(fns[i]) - per} more lines")
     if lim and len(order) > lim:

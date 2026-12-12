@@ -328,18 +328,27 @@ def cmd_ls(args):
     key = (lambda v: -len(g.inn[v["id"]])) if args.sort == "fanin" else (lambda v: (v["file"], v["line"]))
     fns.sort(key=key)
     out = []
+    many = len(cs) > 1
     for c in sorted(cs, key=lambda c: c["line"]):
         an = " ".join("@" + a[0] for a in json.loads(c["annots"]))
         ext = json.loads(c["ext"]) + json.loads(c["impl"])
-        out.append(f"{c['kind']} {c['fqn']} {c['id']}  {g.path(c['file'], c['line'], c['end'])}" + (f"  {an}" if an else "") +
-                   (f"  : {', '.join(ext)}" if ext else ""))
+        out.append(f"{c['kind']} {c['name']}" + (f" : {', '.join(ext)}" if ext else "") + (f"  {an}" if an else "") +
+                   f"  {g.path(c['file'], c['line'], c['end'])}")
         if args.fields:
             out.append("  fields: " + ", ".join(f"{t} {n}" for n, t in json.loads(c["fields"]).items()))
+    counts = args.sort == "fanin" or args.callers or args.calls
     for v in fns:
-        s = f"  {v['id']} {v['sig']}" + (f"  <{v['label']}>" if v["kind"] == "entry" else "") + \
-            (f" [{v['sub']}]" if v["kind"] == "ext" else "") + f"  :{v['line']}"
-        fi, fo = len({e["src"] for e in g.inn[v["id"]]}), len({e["dst"] for e in g.out[v["id"]]})
-        if fi or fo:
+        ln = v["line"]
+        txt = _filetext(g, v["file"]) if v["file"] else []
+        for k in range(ln, min(ln + 6, len(txt) + 1)):  # skip annotations: point at the declaration
+            if v["short"] + "(" in txt[k - 1]:
+                ln = k
+                break
+        where = f"{g.path(v['file'], short=True)}:{ln}" if many else f":{ln}"
+        s = f"  {where} {v['sig']}" + (f"  <{v['label']}>" if v["kind"] == "entry" else "") + \
+            (f" [{v['sub']}]" if v["kind"] == "ext" else "")
+        if counts:
+            fi, fo = len({e["src"] for e in g.inn[v["id"]]}), len({e["dst"] for e in g.out[v["id"]]})
             s += f"  ←{fi} →{fo}"
         out.append(s)
         if args.callers and g.inn[v["id"]]:
@@ -954,7 +963,12 @@ def cmd_ext(args):
 def cmd_stack(args):
     """Map a pasted Java stack trace to graph functions and the entry points behind them."""
     g = load(args)
-    text = open(args.file).read() if args.file and args.file != "-" else sys.stdin.read()
+    if args.file and args.file != "-" and os.path.exists(args.file):
+        text = open(args.file).read()
+    elif args.file and args.file != "-":
+        text = args.file  # the trace itself, passed as one quoted argument
+    else:
+        text = sys.stdin.read()
     fr = re.compile(r"at\s+([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
     byfqn = defaultdict(list)
     for i, c in g.c.items():
@@ -989,21 +1003,73 @@ def cmd_stack(args):
             lines.append(f"    ... {skipped} library frames")
             skipped = 0
         v = g.n[node]
-        frames.append(node)
-        lines.append(f"    {v['name']} {node}  {g.path(v['file'], ln, short=True)}")
+        txt = _filetext(g, v["file"])
+        code = txt[ln - 1].strip() if ln and 0 < ln <= len(txt) else ""
+        if not frames and ln:  # innermost project frame: show the lines leading to the throw
+            lo = max(v["line"], ln - 6)
+            ctx = [t.strip() for t in txt[lo - 1:ln - 1] if t.strip() and not t.strip().startswith(("//", "*", "/*", "@"))]
+            lines.append(f"    {v['name']}  {g.path(v['file'], ln, short=True)}")
+            for t in ctx[-5:]:
+                lines.append(f"        | {t[:150]}")
+            lines.append(f"        > {code[:170]}")
+            seen = set()
+            for e in g.out[node]:  # what the guarding calls do, so the condition reads without opening them
+                d = g.n[e["dst"]]
+                if lo <= (e["line"] or 0) <= ln and d["file"] and d["id"] not in seen and e["kind"] != "dispatch" \
+                        and d["short"] != d["name"].split(".")[0]:
+                    seen.add(d["id"])
+                    impl = [x["dst"] for x in g.out[d["id"]] if x["kind"] == "dispatch"]
+                    d2 = g.n[impl[0]] if len(impl) == 1 else d
+                    lines.append(f"        {d2['short']} :{e['line']} = {d2['sig']}" + (f"; {d2['summary']}" if d2.get("summary") else ""))
+        else:
+            inner = g.n[frames[-1][0]]["short"] + "(" if frames else ""
+            isdecl = lambda t: bool(re.match(r"\s*(public|private|protected|static|final|\w+(<[^>]*>)?\s+\w+\s*\()", t)) and t.rstrip().endswith("{")
+            if inner and (inner not in code or isdecl(code)) and ln:  # the trace's line can drift from the source: find the call
+                for k in (ln + 1, ln - 1, ln + 2, ln - 2, ln + 3):
+                    if 0 < k <= len(txt) and inner in txt[k - 1] and not isdecl(txt[k - 1]):
+                        code = f"{txt[k - 1].strip()}  (trace :{ln}, source :{k})"
+                        ln = k
+                        break
+            lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
+        frames.append((node, ln))
     if skipped:
         lines.append(f"    ... {skipped} library frames")
     if frames:
-        top = frames[-1]
-        eps = g.n[top]["entries"]
+        exc = ""
+        m0 = re.search(r"([\w.$]+(?:Exception|Error))\b", text)
+        if m0:
+            exc = m0.group(1).rsplit(".", 1)[-1]
+        caught = []
+        for node, ln in frames[1:]:
+            v = g.n[node]
+            txt = _filetext(g, v["file"])
+            for k in range(max(ln, v["line"]), min(v["end"], len(txt)) + 1):
+                mc = re.search(r"catch\s*\(\s*([\w.| ]+?)\s+\w+\s*\)", txt[k - 1])
+                if mc:
+                    body = " ".join(t.strip() for t in txt[k:k + 3])
+                    caught.append(f"{v['name']} catches {mc.group(1)} at :{k}: {body[:140]}")
+                    break
+        if caught:
+            lines.append("on the way out (" + (exc or "exception") + " may be one of these): ")
+            lines += ["    " + c for c in caught]
+        top, tl = frames[-1]
+        tv = g.n[top]
+        txt = _filetext(g, tv["file"])
+        after = [t.strip() for t in txt[tl:min(tl + 4, tv["end"])] if t.strip()][:3]
+        if after:
+            lines.append(f"after the call, {tv['short']} does: " + " ".join(after)[:200])
+        eps = tv["entries"]
         lines.append("entry points that reach the outermost project frame: " +
                      (", ".join(g.n[e]["label"] for e in eps[:8]) + (f" +{len(eps) - 8}" if len(eps) > 8 else "") if eps else "none (framework-called)"))
     else:
         lines.append("no frame matches a function in this index")
-    emit(args, {"frames": frames}, "\n".join(lines))
+    emit(args, {"frames": [f for f, _ in frames]}, "\n".join(lines))
 
 
 def main(argv=None):
+    import signal
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `gw ... | head` ends quietly
     ap = argparse.ArgumentParser(prog="gw", description="graphwine: a 2D function map of a service, for agents")
     ap.add_argument("-C", help="run as if started in this directory")
     ap.add_argument("--json", action="store_true", help="machine output")

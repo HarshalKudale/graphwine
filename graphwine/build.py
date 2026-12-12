@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from . import java, spring
 from .java import base_type, type_args
 
-XV = "5"  # extractor output version; a change re-parses every file
+XV = "6"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn"}
 SCHEMA = """
 create table if not exists meta(k text primary key, v text);
@@ -751,7 +751,12 @@ class Graph:
                     and m["name"] not in ("toString", "equals", "hashCode", "compareTo", "clone", "finalize"):
                 ext = self.all_ext_supers(t["fqn"])
                 if ext:
-                    e = ("callback", f"CALLBACK {sorted(ext)[0]}.{m['name']}")
+                    base = sorted(ext)[0]
+                    if base.endswith("Filter") or base in ("Filter", "HandlerInterceptor", "AsyncHandlerInterceptor"):
+                        kind = "FILTER" if "Filter" in base else "INTERCEPTOR"
+                        e = ("callback", f"{kind} {t['name']} (every request)")
+                    else:
+                        e = ("callback", f"CALLBACK {t['name']}.{m['name']} ({base})")
             if e is None and m["name"] == "run" and {"CommandLineRunner", "ApplicationRunner"} & self.all_ext_supers(t["fqn"]):
                 e = ("init", "RUNNER")
             if e:

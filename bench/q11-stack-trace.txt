@@ -1,0 +1,9 @@
+org.springframework.security.core.userdetails.UsernameNotFoundException: 用户名或密码错误
+	at com.macro.mall.service.impl.UmsAdminServiceImpl.loadUserByUsername(UmsAdminServiceImpl.java:272)
+	at com.macro.mall.service.impl.UmsAdminServiceImpl.login(UmsAdminServiceImpl.java:102)
+	at com.macro.mall.service.impl.UmsAdminServiceImpl$$FastClassBySpringCGLIB$$1.invoke(<generated>)
+	at org.springframework.cglib.proxy.MethodProxy.invoke(MethodProxy.java:218)
+	at org.springframework.aop.framework.CglibAopProxy$CglibMethodInvocation.invokeJoinpoint(CglibAopProxy.java:793)
+	at com.macro.mall.controller.UmsAdminController.login(UmsAdminController.java:60)
+	at sun.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+	at org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1067)

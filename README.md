@@ -23,6 +23,12 @@ Status: demo. Java and Spring Boot first (Spring Data, MyBatis, Redis, RestTempl
     gw path A B               shortest call path
     gw tests FN               tests that reach a function
     gw takes TYPE / returns TYPE
+    gw touches db|redis|http|NAME   endpoints reaching a table, mapper or cache (--writes --reads)
+    gw apis [text]            every HTTP API, with handler and body type
+    gw ext                    every external system: databases, caches, HTTP clients, queues
+    gw uses THING             where a type, field, constant or config key is used, with call sites and endpoints
+    gw grep TEXT              text search answered per function and entry point
+    gw stack "TRACE"          map a pasted stack trace to code, conditions, catches and endpoints
     gw entries, gw loose, gw changed [git range]
     gw serve                  the 2D map at 127.0.0.1:7878
     gw export out.html dirs   one static HTML map
@@ -32,8 +38,8 @@ Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface disp
 
 ## Benchmark
 
-See `bench/README.md`. On macrozheng/mall all three approaches answered 8 of 8 questions correctly;
-graphwine used 18 to 20 percent fewer tokens and 23 to 38 percent fewer tool calls than Graphify and grep.
+See `bench/README.md`. On macrozheng/mall, 13 questions with repeat runs, every tool answered correctly.
+graphwine used about half the tokens and half the tool calls of Graphify and of grep, and was best or level on every question.
 
-Known gaps: Java only; writes made by reflection are flagged, not resolved; one changed file rebuilds the whole graph (0.8 s on mall);
+Known gaps: Java only; writes made by reflection are flagged, not resolved;
 the rg cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.
