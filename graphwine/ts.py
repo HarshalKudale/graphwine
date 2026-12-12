@@ -761,7 +761,7 @@ class _Body:
 
     def cond_of(self, n, stop):
         p = n.parent
-        while p is not None and p is not stop:
+        while p is not None and p != stop:
             if p.type in COND:
                 return 1
             if p.type == "binary_expression" and _t(p.child_by_field_name("operator")) in ("&&", "||", "??"):
@@ -779,25 +779,29 @@ class _Body:
         args = c.child_by_field_name("arguments")
         al = [a for a in (args.named_children if args is not None else []) if a.type != "comment"]
         verb, path, hargs, recv = None, None, [], obj
-        if prop in HTTP_VERBS and len(al) >= 2:
+        def route_call(o):  # router.route('/x').get(h).post(h2): the .route(...) call under a chain of verbs
+            while o is not None and o.type == "call_expression":
+                f2 = o.child_by_field_name("function")
+                if f2 is None or f2.type != "member_expression":
+                    return None
+                p2 = _t(f2.child_by_field_name("property"))
+                if p2 == "route":
+                    return o
+                if p2 not in HTTP_VERBS:
+                    return None
+                o = f2.child_by_field_name("object")
+            return None
+
+        rc = route_call(obj) if prop in HTTP_VERBS else None
+        if rc is not None and al:
+            a2 = rc.child_by_field_name("arguments")
+            path = _str(a2.named_children[0]) if a2 is not None and a2.named_children else None
+            hargs, verb = al, prop
+            recv = rc.child_by_field_name("function").child_by_field_name("object")
+        elif prop in HTTP_VERBS and len(al) >= 2:
             path = _str(al[0])
             hargs = al[1:]
             verb = prop
-            if path is None and obj is not None and obj.type == "call_expression":
-                f2 = obj.child_by_field_name("function")
-                if f2 is not None and f2.type == "member_expression" and _t(f2.child_by_field_name("property")) == "route":
-                    a2 = obj.child_by_field_name("arguments")
-                    path = _str(a2.named_children[0]) if a2 is not None and a2.named_children else None
-                    hargs = al
-                    recv = f2.child_by_field_name("object")
-        elif prop in HTTP_VERBS and len(al) >= 1 and obj is not None and obj.type == "call_expression":
-            f2 = obj.child_by_field_name("function")  # router.route('/x').get(handler)
-            if f2 is not None and f2.type == "member_expression" and _t(f2.child_by_field_name("property")) == "route":
-                a2 = obj.child_by_field_name("arguments")
-                path = _str(a2.named_children[0]) if a2 is not None and a2.named_children else None
-                hargs = al
-                verb = prop
-                recv = f2.child_by_field_name("object")
         elif prop == "route" and len(al) == 1 and al[0].type == "object":  # fastify.route({ method, url, handler })
             d = {}
             for p in al[0].named_children:
@@ -819,7 +823,10 @@ class _Body:
         handler = hargs[-1] if hargs else None
         if handler is None or handler.type not in FUNCS | {"identifier", "member_expression", "call_expression"}:
             return False
-        if handler.type == "call_expression" and handler.child_by_field_name("function") is not None:
+        hf = handler.child_by_field_name("function") if handler.type == "call_expression" else None
+        if hf is not None and hf.type == "member_expression" and _t(hf.child_by_field_name("property")) == "bind":
+            handler = hf.child_by_field_name("object")  # ctrl.create.bind(ctrl)
+        elif handler.type == "call_expression" and handler.child_by_field_name("function") is not None:
             # asyncHandler(ctrl.create) or catchAsync(async (req,res) => ...): the wrapped function is the handler
             inner = [a for a in (handler.child_by_field_name("arguments").named_children or []) if a.type in FUNCS | {"identifier", "member_expression"}]
             if len(inner) == 1:
@@ -882,6 +889,9 @@ class _Body:
             if ty == "call_expression":
                 fn = c.child_by_field_name("function")
                 if self.route(c, fn, stop):
+                    o = fn.child_by_field_name("object")
+                    if o is not None and o.type == "call_expression":
+                        stack.append(o)  # .route('/').post(a).get(b): the earlier verbs in the chain
                     continue
                 if self.ext.test and fn is not None and fn.type == "identifier" and self.test_case(c, fn, stop):
                     continue
@@ -958,7 +968,7 @@ class _Body:
             elif ty == "return_statement" and c.named_children:
                 p = c.parent
                 nested = False
-                while p is not None and p is not stop:
+                while p is not None and p != stop:
                     if p.type in FUNCS:
                         nested = True
                         break
@@ -983,10 +993,54 @@ class _Body:
             path = d.get("prefix") if isinstance(d.get("prefix"), str) else None
             refs = al[:1]
         recv = fn.child_by_field_name("object")
+        if path is None and len(al) == 2 and all(a.type == "member_expression" for a in al):
+            exp = self.foreach_rows(c, al)  # [{path, route}].forEach((r) => router.use(r.path, r.route))
+            if exp:
+                for pth, ref in exp:
+                    self.ext.out["mounts"].append({"recv": rx(recv), "path": pth, "ref": rx(ref), "line": c.start_point[0] + 1,
+                                                   "text": _t(ref)[:60], "kind": prop})
+                return
         for a in refs:
             if a.type in ("identifier", "member_expression", "call_expression") or a.type in FUNCS:
                 self.ext.out["mounts"].append({"recv": rx(recv), "path": path, "ref": rx(a) if a.type not in FUNCS else ["fn"],
                                                "line": c.start_point[0] + 1, "text": _t(a)[:60], "kind": prop})
+
+
+    def foreach_rows(self, c, al):
+        """Rows of a module-level array literal iterated by the enclosing arr.forEach((row) => ...): [(path, ref node)]."""
+        objs = [a.child_by_field_name("object") for a in al]
+        keys = [_t(a.child_by_field_name("property")) for a in al]
+        if any(o is None or o.type != "identifier" for o in objs) or _t(objs[0]) != _t(objs[1]):
+            return None
+        pn = _t(objs[0])
+        f = c.parent
+        while f is not None and f.type not in FUNCS:
+            f = f.parent
+        if f is None:
+            return None
+        ps = f.child_by_field_name("parameters") or f.child_by_field_name("parameter")
+        if ps is None or pn not in re.findall(r"[\w$]+", _t(ps)):
+            return None
+        call = f.parent.parent if f.parent is not None and f.parent.type == "arguments" else None
+        cf = call.child_by_field_name("function") if call is not None and call.type == "call_expression" else None
+        if cf is None or cf.type != "member_expression" or _t(cf.child_by_field_name("property")) != "forEach":
+            return None
+        arr = _t(cf.child_by_field_name("object"))
+        root = c
+        while root.parent is not None:
+            root = root.parent
+        rows = []
+        for d in root.named_children:
+            for v in (d.named_children if d.type in ("lexical_declaration", "variable_declaration") else []):
+                if v.type == "variable_declarator" and _t(v.child_by_field_name("name")) == arr:
+                    val = v.child_by_field_name("value")
+                    for o in (val.named_children if val is not None and val.type == "array" else []):
+                        if o.type != "object":
+                            continue
+                        kv = {_t(p.child_by_field_name("key")): p.child_by_field_name("value") for p in o.named_children if p.type == "pair"}
+                        if keys[0] in kv and keys[1] in kv and _str(kv[keys[0]]) is not None:
+                            rows.append((_str(kv[keys[0]]), kv[keys[1]]))
+        return rows
 
 
 def handler_name(h):

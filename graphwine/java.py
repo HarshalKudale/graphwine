@@ -199,7 +199,7 @@ class _Body:
 
     def cond_of(self, n, stop):
         p = n.parent
-        while p is not None and p is not stop:
+        while p is not None and p != stop:
             if p.type in COND:
                 return 1
             if p.type == "binary_expression" and _t(p.child_by_field_name("operator")) in ("&&", "||"):
