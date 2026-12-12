@@ -51,6 +51,47 @@ def _t(n):
     return n.text.decode("utf8", "replace") if n is not None else ""
 
 
+PRISMA_RET = {"findFirst": "{} | null", "findUnique": "{} | null", "findFirstOrThrow": "{}", "findUniqueOrThrow": "{}",
+              "findMany": "{}[]", "create": "{}", "update": "{}", "upsert": "{}", "delete": "{}", "count": "number",
+              "createMany": "Prisma.BatchPayload", "updateMany": "Prisma.BatchPayload", "deleteMany": "Prisma.BatchPayload"}
+
+
+def infer_ret(vals, is_async):
+    """Return type of an unannotated function, from its return statements, only when it is plain:
+    no value -> void, all boolean expressions -> boolean, all string/number literals, or one Prisma model call."""
+    def one(v):
+        while v is not None and v.type in ("await_expression", "parenthesized_expression", "as_expression", "non_null_expression"):
+            v = v.named_children[0] if v.named_children else None
+        if v is None:
+            return None
+        t = v.type
+        if t in ("true", "false") or t == "unary_expression" and _t(v).startswith("!") or \
+                t == "binary_expression" and re.search(r"^(===|!==|==|!=|<=|>=|<|>|&&|\|\||instanceof|in)$",
+                                                        _t(v.child_by_field_name("operator") or v)):
+            return "boolean"
+        if t == "call_expression":
+            fn = v.child_by_field_name("function")
+            ft = _t(fn) if fn is not None else ""
+            if re.search(r"\.(some|every|includes|startsWith|endsWith|has|test|isArray)$", ft) or re.fullmatch(r"(isNil|isEmpty|isNumber|isString|isBoolean)", ft):
+                return "boolean"
+            pm = re.fullmatch(r"this\.\w*prisma\w*\.(\w+)\.(\w+)", ft, re.I)
+            if pm and pm.group(2) in PRISMA_RET:
+                return PRISMA_RET[pm.group(2)].format(pm.group(1)[:1].upper() + pm.group(1)[1:])
+        if t in ("string", "template_string"):
+            return "string"
+        if t == "number":
+            return "number"
+        return None
+    if not vals:
+        r = "void"
+    else:
+        ts_ = {one(v) for v in vals}
+        if len(ts_) != 1 or None in ts_:
+            return None
+        r = ts_.pop()
+    return f"Promise<{r}>" if is_async else r
+
+
 def norm_type(n):
     """Type annotation node or text -> a plain type string: 'User | null' -> 'User', 'readonly X[]' -> 'X[]'."""
     s = _t(n) if not isinstance(n, str) else n
@@ -63,7 +104,7 @@ def norm_type(n):
         s = parts[0] if len(parts) == 1 else s
     if re.fullmatch(r"[\w$.]+(\[[^\[\]]+\])+", s) and re.search(r"\[['\"\d]", s):  # indexed access: Cache['stores'][0] -> Cache
         return re.split(r"\[", s)[0].strip()
-    return re.sub(r"\s+", " ", s)[:120]
+    return re.sub(r"\s+", " ", s)[:400]
 
 
 def _strs(n):
@@ -339,6 +380,10 @@ class Ext:
              "line": node.start_point[0] + 1, "end": node.end_point[0] + 1, "doc": _doc(node),
              "calls": b.calls, "locals": b.locals, "throws": sorted(set(b.throws)), "abstract": body is None,
              "acc": acc, "hash": hashlib.sha1(text).hexdigest()[:10], "loc": node.end_point[0] - node.start_point[0] + 1}
+        if not ret and body is not None and fnode is not None and fnode.type != "arrow_function":
+            it = infer_ret(b.rvals if body.type == "statement_block" else [body], "async" in mods)
+            if it:
+                m["iret"] = it
         if not ret and body is not None:
             rr = b.returns[:1] if body.type == "statement_block" else [rx(body)]
             if rr and rr[0][0] not in ("other", "lit"):
@@ -828,7 +873,7 @@ class Ext:
 class _Body:
     def __init__(self, ext):
         self.ext = ext
-        self.calls, self.locals, self.throws, self.returns = [], {}, [], []
+        self.calls, self.locals, self.throws, self.returns, self.rvals = [], {}, [], [], []
 
     def guards_of(self, n, stop):
         """Names that must be truthy for this call to run: if (a && b === true) {...}, for (x of list), a && call()."""
@@ -1066,6 +1111,7 @@ class _Body:
                         break
                     p = p.parent
                 if not nested:
+                    self.rvals.append(c.named_children[0])
                     r = rx(c.named_children[0])
                     if r[0] not in ("other", "lit"):
                         self.returns.append(r)

@@ -15,7 +15,7 @@ from . import java, node, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "20"  # extractor output version; a change re-parses every file
+XV = "21"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -45,12 +45,19 @@ COLLECTIONISH = {"List", "Set", "Collection", "Iterable", "ArrayList", "LinkedLi
                  "Array", "ReadonlyArray", "AsyncIterable", "IterableIterator"}
 
 
-def ts_param(p):
-    """TS parameter for a signature: destructured objects shown by their names, long inline types elided."""
+def ts_param(p, full=False):
+    """TS parameter for a signature: destructured objects shown by their names, long inline types elided
+    (full=True keeps the whole type, for `gw ls --public` and `gw node`)."""
     name, typ = p[1], re.sub(r"\s+", " ", (p[4] if len(p) > 4 and p[4] else p[0]) or "")
     if name.startswith("{"):
-        name = "{" + ", ".join(re.findall(r"(?:^\{|,)\s*(?:\.\.\.)?([\w$]+)", name)) + "}"
-    if typ.startswith("{") and len(typ) > 30:
+        if full:  # keep defaults: {a, b = false}
+            parts = [re.sub(r"\s+", " ", x).strip() for x in re.split(r",(?![^{}()\[\]]*[}\])])", name.strip()[1:-1])]
+            name = "{" + ", ".join(x for x in parts if x) + "}"
+        else:
+            name = "{" + ", ".join(re.findall(r"(?:^\{|,)\s*(?:\.\.\.)?([\w$]+)", name)) + "}"
+    if full:
+        typ = re.sub(r"/\*.*?\*/\s*", "", typ)
+    elif typ.startswith("{") and len(typ) > 30:
         typ = "{…}"
     elif len(typ) > 60:
         typ = typ[:57] + "…"
@@ -1023,7 +1030,7 @@ class Graph(TSMixin):
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], "inherited": n.get("inherited", []),
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), "inherited": n.get("inherited", []),
                                      "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",

@@ -9,3 +9,18 @@ Q1	gw	2	141491	3	13717	partial	gw said 8; agent re-added import-activities by ha
 Q2	gw	1	158964	13	48103	full	all steps + guards, listener, cache, queue
 Q2	gfy	1	172658	15	72811	full	all steps
 Q2	base	1	191918	27	85887	full	all steps
+Q1	gw	3	142607	3	17059	full
+Q1	gfy	2	147161	7	32395	partial (claims MCP import-activities reaches via account creation)
+Q1	base	2	153750	12	44101	full
+Q2	gw	2	152622	9	46555	full
+Q2	gfy	2	166720	13	58596	full
+Q2	base	2	181521	22	72503	full
+Q3	gw	1	142471	4	20417	full
+Q3	gfy	1	144032	4	22467	full
+Q3	base	1	154221	11	34730	full
+Q4	gw	1	148750	4	21034	full
+Q4	gfy	1	145422	4	19254	full
+Q4	base	1	144729	4	19513	full
+Q5	gw	1	139712	2	8919	full
+Q5	gfy	1	144326	6	18813	full
+Q5	base	1	144063	5	16391	full

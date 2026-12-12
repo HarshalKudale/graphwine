@@ -303,6 +303,18 @@ def cmd_src(args):
         print("\n".join(body))
 
 
+def full_sig(v):
+    """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
+    if not v.get("file") or v["file"].endswith((".java", ".kt")) or not v.get("params") and "(" not in v["sig"]:
+        return v["sig"]
+    from .build import ts_param
+    head = v["sig"].split("(", 1)[0]
+    ret = re.sub(r"\s+", " ", v.get("ret") or "")
+    if not ret and isinstance(v.get("tags"), dict) and v["tags"].get("iret"):
+        ret = v["tags"]["iret"] + " (inferred)"
+    return f"{head}({', '.join(ts_param(p, True) for p in v['params'])})" + (f": {ret}" if ret else "")
+
+
 def cmd_ls(args):
     g = load(args)
     kind, cs = g.container(args.target)
@@ -355,7 +367,7 @@ def cmd_ls(args):
                 ln = k
                 break
         where = f"{g.path(v['file'], short=True)}:{ln}" if many else f":{ln}"
-        s = f"  {where} {v['sig']}" + (f"  <{v['label']}>" if v["kind"] == "entry" else "") + \
+        s = f"  {where} {full_sig(v) if args.public else v['sig']}" + (f"  <{v['label']}>" if v["kind"] == "entry" else "") + \
             (f" [{v['sub']}]" if v["kind"] == "ext" else "")
         if counts:
             fi, fo = len({e["src"] for e in g.inn[v["id"]]}), len({e["dst"] for e in g.out[v["id"]]})
