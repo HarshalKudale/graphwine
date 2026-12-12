@@ -1,5 +1,6 @@
-"""Optional Claude Code hooks. They never block a tool: after a Grep or a Read of a .java file inside an
-indexed service, they add one line suggesting the gw command that answers the same question for less."""
+"""Optional Claude Code hooks. They never block a tool: at session start, and after a Grep or a whole-file Read
+of a source file in an indexed service, they add one line suggesting the gw command that answers the same
+question for less. A session opened above the indexes (a monorepo root) finds them below."""
 import json
 import os
 import re
@@ -12,13 +13,13 @@ HOOKS = {
 MARK = "gw hook-run"
 
 
-def settings_path(scope):
-    base = os.path.expanduser("~") if scope == "user" else os.getcwd()
+def settings_path(scope, base=None):
+    base = os.path.expanduser("~") if scope == "user" else (base or os.getcwd())
     return os.path.join(base, ".claude", "settings.json")
 
 
-def run(action, scope="project"):
-    p = settings_path(scope)
+def run(action, scope="project", base=None):
+    p = settings_path(scope, base)
     cur = {}
     if os.path.exists(p):
         with open(p, encoding="utf8") as fh:
@@ -45,29 +46,53 @@ def _say(event, text):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 
 
+CMDS = ("`gw find|node|src|ls|callers|trace|impact|path|touches|apis|ext|uses|grep|stack`")
+
+
+def _where(cwd):
+    """The index for cwd: one above it, or the ones below it (a monorepo opened at its root)."""
+    from .cli import find_root, find_below
+    root = find_root(cwd)
+    return ([root], "") if root else (find_below(cwd), "below")
+
+
+def _dash_c(root, cwd):
+    """'' when gw run from cwd finds this index by itself, else '-C <dir> '."""
+    cwd = os.path.abspath(cwd)
+    if cwd == root or cwd.startswith(root + os.sep):
+        return ""
+    return f"-C {os.path.relpath(root, cwd)} "
+
+
 def hook_run(kind):
-    from .cli import find_root
     try:
         data = json.load(sys.stdin)
     except Exception:
         return
     cwd = data.get("cwd") or os.getcwd()
     if kind == "session":
-        root = find_root(cwd)
-        if root:
-            _say("SessionStart", f"graphwine index for {os.path.basename(root)}: use `gw find|node|ls|callers|trace|impact|tests|src` "
-                                 "before grep or reading whole files; each answer is a few lines.")
+        roots, how = _where(cwd)
+        if roots and not how:
+            _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: use {CMDS} before grep or reading whole files; "
+                                 "each answer is a few lines (see the graphwine block in CLAUDE.md).")
+        elif roots:
+            rel = ", ".join(os.path.relpath(r, cwd) for r in roots)
+            _say("SessionStart", f"graphwine indexes in this repo: {rel}. Use {CMDS} with `-C <dir>` (or from inside that folder) "
+                                 "before grep or reading whole files (see the graphwine block in CLAUDE.md).")
         return
     tool, ti = data.get("tool_name"), data.get("tool_input") or {}
     if tool == "Grep":
         pat = ti.get("pattern", "")
-        root = find_root(ti.get("path") or cwd)
-        word = re.fullmatch(r"\\b?([A-Za-z_]\w*)(\\s\*\\\(|\\\(|\(|\\b)?", pat)
-        if root and word:
+        roots, how = _where(ti.get("path") or cwd)
+        word = re.fullmatch(r"(?:\\b)?([A-Za-z_]\w*)(?:\\s\*\\\(|\\\(|\(|\\b)?", pat)
+        if roots and word:
             n = word.group(1)
-            _say("PostToolUse", f"graphwine: `gw callers {n}` gives typed callers plus entry points; `gw find {n}` gives signatures.")
+            c = _dash_c(roots[0], cwd) if len(roots) == 1 else "-C <service> "
+            _say("PostToolUse", f"graphwine: `gw {c}callers {n}` gives typed callers plus entry points; `gw {c}find {n}` gives signatures.")
     elif tool == "Read":
+        from .cli import find_root
         fp = ti.get("file_path", "")
         root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")) else None
         if root and not ti.get("offset"):
-            _say("PostToolUse", f"graphwine: `gw ls {os.path.basename(fp)}` lists this file's functions with callers; `gw src <fn>` prints one function.")
+            c = _dash_c(root, cwd)
+            _say("PostToolUse", f"graphwine: `gw {c}ls {os.path.basename(fp)}` lists this file's functions with callers; `gw {c}src <fn>` prints one function.")

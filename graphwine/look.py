@@ -14,6 +14,18 @@ def roots(g):
     return [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
 
 
+_warned = []
+
+
+def warn_rg():
+    """gw grep, gw uses and the callers cross-check run ripgrep; without it they would come back empty and look like 'no hits'."""
+    if not _warned:
+        _warned.append(1)
+        import sys
+        from .agent import RG_HINT
+        print("graphwine: " + RG_HINT, file=sys.stderr)
+
+
 def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
     cmd = ["rg", "-n", "--no-heading", "--max-columns", "300", "-g", "!.graphwine", "-g", "!target", "-g", "!node_modules", "-g", "!dist",
            "-g", "!*.min.js", "-g", "!*.d.ts", "-g", "!package-lock.json", "-g", "!coverage", "--hidden", "-g", "!.git"]
@@ -28,6 +40,9 @@ def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
     cmd += ["-e", pat] + roots(g)
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+    except FileNotFoundError:
+        warn_rg()
+        return []
     except Exception:
         return []
     hits = []

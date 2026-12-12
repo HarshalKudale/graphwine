@@ -86,6 +86,10 @@ def db_path(root):
 
 def connect(root):
     os.makedirs(os.path.join(root, ".graphwine"), exist_ok=True)
+    ign = os.path.join(root, ".graphwine", ".gitignore")
+    if not os.path.exists(ign):  # the index is local state: keep it out of git without touching the repo's .gitignore
+        with open(ign, "w", encoding="utf8") as fh:
+            fh.write("*\n")
     con = sqlite3.connect(db_path(root))
     con.executescript(SCHEMA)
     for alt in ("alter table edges add column via text", "alter table sites add column tgt text",

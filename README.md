@@ -8,10 +8,25 @@ Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
 
-## Install and index
+## Install and set up a repo
 
-    pip install -e .
-    gw index path/to/service --lib path/to/shared-lib   # once; later queries refresh changed files
+    git clone https://github.com/HarshalKudale/graphwine && pipx install -e ./graphwine   # once per machine
+    gw skill install          # once per machine: adds the /graphwine skill to Claude Code
+
+Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
+- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
+- indexes each one into `<service>/.graphwine/`, which git-ignores itself,
+- writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
+- adds the Claude Code hint hooks to `.claude/settings.json`,
+- adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background.
+
+`gw setup --remove` takes all of that out again (the index folders stay). To index by hand: `gw index path/to/service --lib path/to/shared-lib`.
+ripgrep (`rg`) is needed for `gw grep`, `gw uses` and the callers cross-check; gw warns when it is missing.
+
+## How the index stays current
+
+Every gw command checks each source file's size and modification time and re-parses only the files that changed, then relinks the graph from the cached per-file results (about 0.1 s when nothing changed, under a second for a few changed files on a 1,000-file service). So the index always matches the working tree you have checked out: two people, or two branches, each get the graph of their own code.
+The git hooks only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same incremental refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit, so a hook there would only slow commits down.
 
 ## Commands
 
@@ -34,7 +49,9 @@ Status: demo. Languages:
     gw entries, gw loose, gw changed [git range]
     gw serve                  the 2D map at 127.0.0.1:7878
     gw export out.html dirs   one static HTML map
-    gw hook                   optional Claude Code hook that suggests gw
+    gw setup / gw skill       one-step repo setup, and the /graphwine skill for Claude Code
+    gw hook                   just the Claude Code hint hooks (gw setup adds them)
+    gw instructions           print the agent instruction block (for other agents)
 
 Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface dispatch. Add `--json` for machine output.
 

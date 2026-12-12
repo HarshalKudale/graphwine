@@ -162,10 +162,39 @@ def find_root(start):
         d = p
 
 
+def find_below(start, depth=4):
+    """Indexes in folders under start (a monorepo opened at its root). Skips dependency and build folders."""
+    from .build import SKIP_DIRS
+    top = os.path.abspath(start)
+    found = []
+    for base, subdirs, _ in os.walk(top):
+        if os.path.exists(os.path.join(base, ".graphwine", "graph.db")):
+            found.append(base)
+            subdirs[:] = []
+            continue
+        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+            subdirs[:] = []
+        subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
+    return found
+
+
+def pick_root(start):
+    root = find_root(start)
+    if root:
+        return root
+    below = find_below(start)
+    if len(below) == 1:
+        return below[0]
+    if below:
+        fail("several graphwine indexes below here; run gw inside one or pass -C:\n" +
+             "\n".join(f"  gw -C {os.path.relpath(b)} ..." for b in below))
+    return None
+
+
 def load(args):
-    root = find_root(args.C or ".")
+    root = pick_root(args.C or ".")
     if root is None:
-        fail("no graphwine index here. Run: gw index <service-dir>")
+        fail("no graphwine index here. Run: gw setup (or gw index <service-dir>)")
     con, n = build.ensure(root)
     if n:
         print(f"(reindexed {n} changed file{'s' if n != 1 else ''})", file=sys.stderr)
@@ -211,7 +240,7 @@ def stats_line(g):
 def cmd_stats(args):
     g = load(args)
     st = json.loads(g.con.execute("select v from meta where k='stats'").fetchone()[0])
-    emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, JDK, Spring APIs)")
+    emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)")
 
 
 def cmd_find(args):
@@ -595,6 +624,9 @@ def rg_check(g, i):
     """Text hits of the name that the graph did not account for: calls it could not type."""
     v = g.n[i]
     name = v["short"] if v["sub"] != "ctor" else v["name"].split(".")[-2]
+    if not shutil_which("rg"):
+        from .look import warn_rg
+        warn_rg()
     if not shutil_which("rg") or not name.isidentifier():
         return None
     roots = [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
@@ -943,7 +975,7 @@ def cmd_loose(args):
 
 def cmd_serve(args):
     from . import serve
-    root = find_root(args.C or ".")
+    root = pick_root(args.C or ".")
     if root is None:
         fail("no graphwine index here. Run: gw index <service-dir>")
     serve.serve(root, args.port)
@@ -951,7 +983,7 @@ def cmd_serve(args):
 
 def cmd_export(args):
     from . import serve
-    roots = [find_root(r) or fail(f"no index in {r}") for r in (args.dirs or [args.C or "."])]
+    roots = [pick_root(r) or fail(f"no index in {r}") for r in (args.dirs or [args.C or "."])]
     serve.export(roots, args.out, args.title)
     print(f"wrote {args.out}")
 
@@ -959,6 +991,25 @@ def cmd_export(args):
 def cmd_hook(args):
     from . import hook
     print(hook.run(args.action, args.scope))
+
+
+def cmd_setup(args):
+    from . import agent
+    if args.remove:
+        print(agent.unsetup(args.dirs[0] if args.dirs else "."))
+    else:
+        print(agent.setup(args.dirs, args))
+
+
+def cmd_skill(args):
+    from . import agent
+    print(agent.skill(args.action, args.scope))
+
+
+def cmd_instructions(args):
+    from . import agent
+    dirs = [os.path.abspath(d) for d in args.dirs] or [pick_root(".") or os.path.abspath(".")]
+    print(agent.instructions(dirs, agent.git_top(dirs[0]) or dirs[0]).rstrip())
 
 
 # ---------------- grep-chain replacements ----------------
@@ -1489,6 +1540,8 @@ def main(argv=None):
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `gw ... | head` ends quietly
     ap = argparse.ArgumentParser(prog="gw", description="graphwine: a 2D function map of a service, for agents")
+    from . import __version__
+    ap.add_argument("--version", action="version", version=f"graphwine {__version__}")
     ap.add_argument("-C", help="run as if started in this directory")
     ap.add_argument("--json", action="store_true", help="machine output")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1551,6 +1604,19 @@ def main(argv=None):
             lambda p: p.add_argument("dirs", nargs="*"), lambda p: p.add_argument("--title", default="graphwine"))
     p = add("hook-run", lambda a: __import__("graphwine.hook", fromlist=["x"]).hook_run(a.kind), "(used by the hooks)",
             lambda p: p.add_argument("kind"))
+    p = add("setup", cmd_setup, "one step: index the repo's services, CLAUDE.md block, Claude Code hooks, git hooks",
+            lambda p: p.add_argument("dirs", nargs="*", help="service folders (default: detect them)"),
+            lambda p: p.add_argument("--dry-run", action="store_true", help="show what it would do"),
+            lambda p: p.add_argument("--remove", action="store_true", help="take out the CLAUDE.md block and all hooks"),
+            lambda p: p.add_argument("--force", action="store_true", help="re-parse every file"),
+            lambda p: p.add_argument("--no-claude-md", action="store_true"),
+            lambda p: p.add_argument("--no-hook", action="store_true"),
+            lambda p: p.add_argument("--no-git-hooks", action="store_true"))
+    p = add("skill", cmd_skill, "install the /graphwine skill for Claude Code (runs gw setup for you)",
+            lambda p: p.add_argument("action", choices=["install", "remove", "show"]),
+            lambda p: p.add_argument("--scope", choices=["user", "project"], default="user"))
+    add("instructions", cmd_instructions, "print the agent instruction block (for AGENTS.md or another agent)",
+        lambda p: p.add_argument("dirs", nargs="*"))
     p = add("hook", cmd_hook, "install or remove the optional Claude Code hint hook",
             lambda p: p.add_argument("action", choices=["install", "remove", "show"]),
             lambda p: p.add_argument("--scope", choices=["project", "user"], default="project"))
