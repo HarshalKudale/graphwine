@@ -8,7 +8,7 @@ import subprocess
 import sys
 from collections import defaultdict, deque
 
-from . import build
+from . import build, look
 
 KTAG = {"db": "db", "http": "http", "queue": "queue", "llm": "llm", "cache": "redis"}
 FLOW = ("call", "dispatch", "async", "db", "http", "queue")
@@ -244,7 +244,7 @@ def card(g, i, full=False):
     v = g.n[i]
     c = g.c.get(v["owner"])
     head = f"{v['name']}  {i}  {v['kind']}{'/' + v['sub'] if v['sub'] else ''}" + (f"  {v['label']}" if v["label"] and v["kind"] == "entry" else "")
-    lines = [head, "  " + v["sig"]]
+    lines = [head, "  " + (full_sig(v) if v["kind"] in ("fn", "entry") else v["sig"])]
     if v["file"]:
         lines.append(f"  {g.path(v['file'], v['line'], v['end'])}" + (f"  in {c['kind']} {c['name']} ({c['pkg']})" if c else ""))
     if v["summary"]:
@@ -263,11 +263,124 @@ def card(g, i, full=False):
         lines.append("  callers: " + ", ".join(fmt_edge(g, e, "src") for e in ins[:lim]) + (f", +{len(ins) - lim}" if len(ins) > lim else ""))
     if outs:
         lines.append("  calls: " + ", ".join(fmt_edge(g, e, "dst") for e in outs[:lim]) + (f", +{len(outs) - lim}" if len(outs) > lim else ""))
+    eff = effects(g, i)
+    if eff:
+        lines.append("  effects, in order (direct, and through what it calls):")
+        lines += ["    " + x for x in eff[: (None if full else 14)]]
+        if not full and len(eff) > 14:
+            lines.append(f"    +{len(eff) - 14} more (--all)")
     if v["tags"].get("throws"):
         lines.append("  throws: " + ", ".join(v["tags"]["throws"]))
     if v["tags"].get("inherited"):
         lines.append("  inherited from: " + ", ".join(v["tags"]["inherited"]))
     return "\n".join(lines)
+
+
+WRITE_OP = re.compile(r"(create|update|upsert|delete|insert|save|remove|set|del|mdel|clear|reset|add|push|publish|send|emit|put|post|patch|execute|\$transaction)", re.I)
+
+
+def ext_effect(g, x):
+    """'writes db Order.create' / 'reads db Tag.count' / 'queue BULL X' / 'http GET ...' for an ext node."""
+    v = g.n[x]
+    sub = {"cache": "redis"}.get(v["sub"], v["sub"] or "ext")
+    if sub in ("db", "redis"):
+        op = v["short"] if sub == "db" else v["label"].split(" ")[-1]
+        rw = "writes" if WRITE_OP.match(op.split(".")[-1]) or WRITE_OP.search(op.split(".")[-1][:6]) else "reads"
+        return f"{rw} {sub} {v['name'] if sub == 'db' else v['label']}"
+    if sub == "http":
+        return v["label"].replace("HTTP ", "http ", 1)
+    return v["label"]
+
+
+def enclosing_if(g, v, line):
+    """The condition of the innermost `if (...)` block around line in v's source, or ''."""
+    if not v.get("file") or not line:
+        return ""
+    txt = look._src(g, v["file"])
+    lo = v["line"]
+    for k in look._opener(txt, lo, line):
+        t = txt[k - 1].strip()
+        m = re.match(r"^(?:\}\s*)?(?:else\s+)?if\s*\((.*)", t)
+        if not m:
+            ms = [j for j in range(k - 1, max(lo, k - 5) - 1, -1) if re.match(r"^\s*(?:\}\s*)?(?:else\s+)?if\s*\(", txt[j - 1])]
+            if ms and not re.search(r"[;{}]\s*$", txt[k - 2]) and ms[0] >= k - 4:
+                m = re.match(r"^(?:\}\s*)?(?:else\s+)?if\s*\((.*)", " ".join(x.strip() for x in txt[ms[0] - 1:k]))
+            if not m:
+                if re.match(r"^(?:\}\s*)?else\b", t):
+                    return "else"
+                continue
+        cond = m.group(1)
+        j = k
+        while cond.count("(") >= cond.count(")") + 1 and j < line and not re.search(r"\)\s*\{?\s*$", cond):
+            j += 1
+            cond += " " + txt[j - 1].strip()
+        cond = re.sub(r"\)\s*\{?\s*$", "", cond).strip()
+        return re.sub(r"\s+", " ", cond)[:120]
+    return ""
+
+
+def ternary_cond(g, v, line):
+    """`x = cond\n ? call() : ...`: the condition picking the branch the call at line is in."""
+    if not v.get("file") or not line:
+        return ""
+    txt = look._src(g, v["file"])
+    t = txt[line - 1].strip() if line <= len(txt) else ""
+    if t.startswith("? ") and line > 1:
+        m = re.search(r"(?:=|return)\s*(.+?)\s*$", txt[line - 2].strip())
+        if m:
+            return m.group(1)[:80]
+    m = re.search(r"(?:=|return|\()\s*([^=?:()]+(?:\([^()]*\))?)\s*\?\s*(?:await\s+)?[\w.]+\(", t)
+    return m.group(1).strip()[:80] if m else ""
+
+
+def effects(g, i, depth=3):
+    """What a function does to the world, by call site: each db/cache/queue/http/event it reaches
+    within a few calls, with the condition guarding the call."""
+    v = g.n[i]
+    if v["kind"] not in ("fn", "entry"):
+        return []
+    memo = {}
+
+    def reach(j, d, seen):
+        if j in memo:
+            return memo[j]
+        out = {}
+        if d > 0:
+            for e in g.out[j]:
+                x = e["dst"]
+                w = g.n.get(x)
+                if not w or x in seen:
+                    continue
+                if w["kind"] == "ext":
+                    out.setdefault(x, False)
+                    out[x] = out[x] or bool(e["cond"])
+                elif w["kind"] == "fn" and e["kind"] != "dispatch" or e["kind"] == "dispatch" and w["kind"] == "fn":
+                    for y, c in reach(x, d - 1, seen | {x}).items():
+                        out[y] = out.get(y, False) or c or bool(e["cond"])
+        memo[j] = out
+        return out
+
+    rows = []
+    for e in sorted(g.out[i], key=lambda e: (e["line"] or 0)):
+        x = e["dst"]
+        w = g.n.get(x)
+        if not w or w["kind"] in ("test", "entry"):
+            continue
+        cond = enclosing_if(g, v, e["line"])
+        tern = ternary_cond(g, v, e["line"])
+        guard = (f"if ({cond}) " if cond and cond != "else" else "else " if cond == "else" else "")
+        guard += f"if ({tern}) " if tern else ("(if) " if e["cond"] and not guard else "")
+        if w["kind"] == "ext":
+            rows.append(f":{e['line']} {guard}{ext_effect(g, x)}")
+            continue
+        got = reach(x, depth - 1, {i, x})
+        if not got:
+            continue
+        items = sorted(got.items(), key=lambda t: (not ext_effect(g, t[0]).startswith("writes"), ext_effect(g, t[0])))
+        eff = ", ".join(ext_effect(g, y) + (" (if)" if c else "") for y, c in items[:5]) + (f" +{len(items) - 5}" if len(items) > 5 else "")
+        rows.append(f":{e['line']} {guard}{w['short']} → {eff}")
+    # one row per line and callee
+    return list(dict.fromkeys(rows))
 
 
 def fmt_edge(g, e, side):

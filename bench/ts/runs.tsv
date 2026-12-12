@@ -53,3 +53,21 @@ Q13	base	1	148171	5	28855	full
 Q14	gw	1	170962	9	46913	full
 Q14	gfy	1	154077	6	34808	full
 Q14	base	1	155317	6	32454	full
+Q13	gw	2	146537	4	24825	full	after grep shows message fate and caller chain
+Q14	gw	2	147026	5	24882	full	after ext shows calling method per call
+Q12	gw	2	141745	3	12201	full
+Q12	gfy	2	149726	10	35569	full
+Q14	gfy	2	153025	5	30498	full
+Q12	base	2	149066	8	33598	full
+Q13	gfy	2	150707	7	31553	full
+Q13	base	2	146960	7	31050	full
+Q14	base	2	162489	8	47277	full
+Q3	gw	2	142215	4	22532	full
+Q3	gfy	2	144425	4	27675	full
+Q3	base	2	149633	9	39774	full
+Q5	gw	2	139396	2	10465	full
+Q5	gfy	2	143549	6	27507	full
+Q5	base	2	145026	6	22897	full
+Q6	gw	2	148081	4	24524	full
+Q6	gfy	2	147797	6	31945	full
+Q6	base	2	156718	8	39945	full
