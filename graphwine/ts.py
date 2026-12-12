@@ -61,7 +61,7 @@ def norm_type(n):
     if "|" in s and "<" not in s.split("|")[0]:
         parts = [p.strip() for p in s.split("|") if p.strip() and p.strip() not in ("null", "undefined", "void")]
         s = parts[0] if len(parts) == 1 else s
-    if re.search(r"\[['\"]|\]\[", s):  # indexed access types: Cache['stores'][0] -> Cache
+    if re.fullmatch(r"[\w$.]+(\[[^\[\]]+\])+", s) and re.search(r"\[['\"\d]", s):  # indexed access: Cache['stores'][0] -> Cache
         return re.split(r"\[", s)[0].strip()
     return re.sub(r"\s+", " ", s)[:120]
 
@@ -235,8 +235,9 @@ def _params(fps):
             elif pat is not None and pat.type == "rest_pattern":
                 name = "..." + _t(pat.named_children[0]) if pat.named_children else name
             decs = [x for x in (_decorator(d) for d in p.children if d.type == "decorator") if x]
+            raw = re.sub(r"\s+", " ", _t(ty)).lstrip(": ").strip() if ty is not None else ""
             out.append([norm_type(ty) if ty is not None else "", name + ("?" if p.type == "optional_parameter" else ""),
-                        [d[0] for d in decs], [d for d in decs if d[1]]])
+                        [d[0] for d in decs], [d for d in decs if d[1]], raw])
         elif p.type in ("identifier",):
             out.append(["", _t(p), []])
         elif p.type == "assignment_pattern":
@@ -693,7 +694,10 @@ class Ext:
                 ty = m.child_by_field_name("type")
                 if decs_here:
                     t["fannots"][fname] = decs_here
+                if any(x.type == "?" for x in m.children):
+                    t.setdefault("fopt", []).append(fname)
                 if ty is not None:
+                    t.setdefault("fraw", {})[fname] = re.sub(r"\s+", " ", _t(ty)).lstrip(": ").strip()[:60]
                     t["fields"][fname] = norm_type(ty)
                 elif v is not None and v.type == "new_expression":
                     t["fields"][fname] = _t(v.child_by_field_name("constructor"))
@@ -736,6 +740,10 @@ class Ext:
                                          "locals": {}, "throws": [], "abstract": True, "acc": False, "hash": "", "loc": 1})
                 elif pn is not None:
                     t["fields"][_t(pn)] = norm_type(ty) if ty is not None else ""
+                    if any(x.type == "?" for x in m.children):
+                        t.setdefault("fopt", []).append(_t(pn))
+                    if ty is not None:
+                        t.setdefault("fraw", {})[_t(pn)] = re.sub(r"\s+", " ", _t(ty)).lstrip(": ").strip()[:60]
         self.types.append(t)
 
     def enum(self, c):
@@ -1077,6 +1085,42 @@ def _opts(args):
                         out[k] = s if s is not None else "{" + re.sub(r"\s+", " ", _t(v))[:60] + "}"
                 elif p.type == "shorthand_property_identifier" and _t(p) in ("method", "url", "uri", "endpoint", "href", "topic", "queue", "path"):
                     out[_t(p)] = "{" + _t(p) + "}"
+    nested = _nested(args.named_children[0]) if args.named_children else []
+    if nested:
+        out["_nested"] = nested
+    return out
+
+
+NESTED_WRITES = ("create", "createMany", "upsert", "update", "updateMany", "delete", "deleteMany", "connectOrCreate")
+
+
+def _pairs(o):
+    return {_t(p.child_by_field_name("key")).strip("'\""): p.child_by_field_name("value") for p in o.named_children if p.type == "pair"} \
+        if o is not None and o.type == "object" else {}
+
+
+def _nested(a, depth=0):
+    """Prisma nested writes in { data: { accounts: { create: {...} } } } -> ['accounts:create']; two levels deep."""
+    out = []
+    top = _pairs(a)
+    for k in ("data", "create", "update"):
+        for field, v in _pairs(top.get(k)).items():
+            for op, inner in _pairs(v).items():
+                if op in NESTED_WRITES:
+                    out.append(f"{field}:{op}")
+                    if depth < 1 and op in ("create", "upsert", "update", "connectOrCreate"):
+                        out += [f"{field}.{x}" for x in _nested_obj(inner, depth + 1)]
+    return out
+
+
+def _nested_obj(inner, depth):
+    """The record inside a nested create: its own nested writes."""
+    rec = inner if inner is not None and inner.type == "object" else None
+    out = []
+    for field, v in _pairs(rec).items():
+        for op in _pairs(v):
+            if op in NESTED_WRITES:
+                out.append(f"{field}:{op}")
     return out
 
 

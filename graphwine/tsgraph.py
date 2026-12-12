@@ -4,6 +4,7 @@ raw SQL, Redis and cache-manager, Bull, Kafka, RabbitMQ, event emitters, fetch/a
 and entry points (NestJS decorators, Express/Fastify/Koa routes with their mount prefixes, main files)."""
 import json
 import os
+import glob
 import re
 from collections import defaultdict
 
@@ -501,7 +502,14 @@ class TSMixin:
             return ext(f"http:{verb}:{url}", "http", f"HTTP {verb} {url}", "http")
         # --- databases ---
         if r[0] == "field" and (name in node.PRISMA_OPS) and self.is_prisma(r[1], t, m):
-            tbl = node.db_table(r[2])
+            tbl = self.prisma_model(r[2])
+            for nw in opts.get("_nested", []) if name in node.PRISMA_WRITE else []:  # data: { accounts: { create } }
+                path, op = nw.rsplit(":", 1)
+                mdl = tbl
+                for fld in path.split("."):
+                    mdl = self.prisma_field(mdl, fld)
+                self.add_edge(key, self.ext_node(f"db:{mdl}#{op}<{tbl}", "db", f"DB {mdl}.{op} (nested in {tbl}.{name})", short=op),
+                              "db", line, "exact", cond)
             return ext(f"db:{tbl}#{name}", "db", f"DB {tbl}.{name}", "db", short=name)
         if name in node.PRISMA_RAW and self.is_prisma(r, t, m):
             tbl = node.sql_table(u0) if u0 and node.SQL_START.match(u0) else "prisma"
@@ -599,6 +607,51 @@ class TSMixin:
         tt, c2 = self.typeof(r, t, m) if r[0] != "none" else (None, None)
         fq = self.resolve_type(tt, c2) if tt else None
         return bool(fq and self.lookup(fq, name, argc))
+
+    def prisma_schema(self):
+        """model -> {field: model type} from the nearest schema.prisma (in the roots, or up to four folders above)."""
+        if hasattr(self, "_pschema"):
+            return self._pschema
+        self._pschema = {}
+        cands = []
+        d = os.path.abspath(self.root)
+        for _ in range(5):
+            cands += [os.path.join(d, "prisma", "schema.prisma"), os.path.join(d, "schema.prisma")]
+            if os.path.isdir(os.path.join(d, "prisma")):
+                cands += sorted(glob.glob(os.path.join(d, "prisma", "schema", "*.prisma")))
+            d = os.path.dirname(d)
+        for c in cands:
+            if not os.path.isfile(c):
+                continue
+            cur = None
+            for ln in open(c, encoding="utf8", errors="replace"):
+                mm = re.match(r"\s*model\s+(\w+)\s*\{", ln)
+                if mm:
+                    cur = self._pschema.setdefault(mm.group(1), {})
+                elif ln.strip().startswith("}"):
+                    cur = None
+                elif cur is not None:
+                    f = re.match(r"\s*(\w+)\s+(\w+)", ln)
+                    if f:
+                        cur[f.group(1)] = f.group(2)
+            if self._pschema:
+                break
+        return self._pschema
+
+    def prisma_model(self, accessor):
+        """prisma.accountBalance -> AccountBalance (the schema's spelling when it has one)."""
+        sc = self.prisma_schema()
+        for mdl in sc:
+            if mdl.lower() == accessor.lower():
+                return mdl
+        return node.db_table(accessor)
+
+    def prisma_field(self, mdl, fld):
+        sc = self.prisma_schema()
+        if mdl in sc and fld in sc[mdl] and sc[mdl][fld] in sc:
+            return sc[mdl][fld]
+        b = fld[:1].upper() + fld[1:]
+        return b[:-1] if b.endswith("s") and b[:-1] in sc else b if not sc or b in sc else b
 
     def is_prisma(self, r, t, m):
         tt, c2 = self.typeof(r, t, m)

@@ -1,0 +1,6 @@
+[Nest] 1  - 12/11/2026, 9:41:07 PM   ERROR [ExceptionsHandler] Account 'c5b0f7a2-1f0e-4c39-9a51-2d4f2b1e8d77' has not been found
+Error: Account 'c5b0f7a2-1f0e-4c39-9a51-2d4f2b1e8d77' has not been found
+    at AccountService.updateAccountBalance (/ghostfolio/apps/api/src/services/account/account.service.ts:396:13)
+    at async AccountsController.transferAccountBalance (/ghostfolio/apps/api/src/app/endpoints/accounts/accounts.controller.ts:304:5)
+    at async /ghostfolio/node_modules/@nestjs/core/router/router-execution-context.js:46:28
+    at async /ghostfolio/node_modules/@nestjs/core/router/router-proxy.js:9:17

@@ -14,7 +14,7 @@ from . import java, node, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "13"  # extractor output version; a change re-parses every file
+XV = "16"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -46,7 +46,7 @@ COLLECTIONISH = {"List", "Set", "Collection", "Iterable", "ArrayList", "LinkedLi
 
 def ts_param(p):
     """TS parameter for a signature: destructured objects shown by their names, long inline types elided."""
-    name, typ = p[1], re.sub(r"\s+", " ", p[0] or "")
+    name, typ = p[1], re.sub(r"\s+", " ", (p[4] if len(p) > 4 and p[4] else p[0]) or "")
     if name.startswith("{"):
         name = "{" + ", ".join(re.findall(r"(?:^\{|,)\s*(?:\.\.\.)?([\w$]+)", name)) + "}"
     if typ.startswith("{") and len(typ) > 30:
@@ -983,7 +983,7 @@ class Graph(TSMixin):
         cids = {}
         owners = {n["owner"] for n in self.nodes.values()}
         for fqn, t in self.types.items():
-            if t["lib"] and fqn not in owners:
+            if t["lib"] and fqn not in owners and not (t.get("lang") == "ts" and t["kind"] != "module"):
                 continue
             cids[fqn] = short_id("c:" + fqn, taken)
         fcount = defaultdict(int)
@@ -996,7 +996,9 @@ class Graph(TSMixin):
             con.execute("insert into containers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (cid, ("test" if t["test"] else t["kind"]), t["name"], fqn, rel(t["file"]), t["line"], t["end"],
                          cids.get(parent, ""), json.dumps(t["annots"]), json.dumps(t["extends"]),
-                         json.dumps(t["implements"]), json.dumps(t["fields"]), t["pkg"], fcount[fqn]))
+                         json.dumps(t["implements"]), json.dumps(
+                             {n: (t.get("fraw", {}).get(n) or ty) + ("?" if n in t.get("fopt", ()) else "") for n, ty in t["fields"].items()}
+                             if t.get("lang") == "ts" else t["fields"]), t["pkg"], fcount[fqn]))
         for k, n in self.nodes.items():
             i = ids[k]
             x, y = pos.get(k, (-1, -1))

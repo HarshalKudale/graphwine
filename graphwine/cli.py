@@ -340,8 +340,10 @@ def cmd_ls(args):
         ext = json.loads(c["ext"]) + json.loads(c["impl"])
         out.append(f"{c['kind']} {c['name']}" + (f" : {', '.join(ext)}" if ext else "") + (f"  {an}" if an else "") +
                    f"  {g.path(c['file'], c['line'], c['end'])}")
-        if args.fields:
-            out.append("  fields: " + ", ".join(f"{t} {n}" for n, t in json.loads(c["fields"]).items()))
+        ts_ = not c["file"].endswith((".java", ".kt"))
+        if args.fields or (ts_ and not c["nfn"] and c["kind"] in ("class", "interface")):
+            fl = json.loads(c["fields"]).items()
+            out.append("  fields: " + ", ".join((f"{n}{'?' if t.endswith('?') else ''}: {t.rstrip('?')}" if ts_ else f"{t} {n}") for n, t in fl))
     counts = args.sort == "fanin" or args.callers or args.calls
     for v in fns:
         ln = v["line"]
@@ -573,6 +575,25 @@ REDIS_WRITE = re.compile(r"^(set|setIfAbsent|setIfPresent|getAndSet|delete|unlin
                          r"rpush|rPush|lpop|rpop|sadd|sAdd|srem|zadd|zAdd|zrem|flush\w*|publish|getdel|getDel|getex|pexpire|wrap|store)$")
 
 
+def side_effects(g, i, depth=4):
+    """Database and cache writes, queue jobs and events reachable from i: what calling it changed."""
+    out, seen, todo = [], {i}, [(i, 0)]
+    while todo:
+        x, d = todo.pop(0)
+        for e in g.out[x]:
+            y = e["dst"]
+            if y in seen:
+                continue
+            seen.add(y)
+            v = g.n[y]
+            if v["kind"] == "ext":
+                if ext_verb(v) == "writes" and v["sub"] in ("db", "cache", "queue"):
+                    out.append(v["name"] if v["sub"] == "db" else v["label"])
+            elif d + 1 < depth and e["kind"] in ("call", "dispatch"):
+                todo.append((y, d + 1))
+    return out
+
+
 def ext_verb(v):
     """reads / writes / calls for an external node."""
     op = v["short"].split(".")[-1]
@@ -595,6 +616,9 @@ def cmd_touches(args):
         ext = [i for i, v in g.n.items() if v["kind"] == "ext" and v["sub"] == kinds[q]]
     else:
         ext = [i for i, v in g.n.items() if v["kind"] == "ext" and (q in v["label"].lower() or q in v["name"].lower())]
+        exact = [i for i in ext if g.n[i]["sub"] == "db" and g.n[i]["name"].split(".")[0].lower() == q]
+        if exact:  # a table named exactly so: not every table that starts with the name
+            ext = exact
     if args.writes:
         ext = [i for i in ext if ext_verb(g.n[i]) == "writes"]
     if args.reads:
@@ -1046,19 +1070,33 @@ def cmd_stack(args):
             v = g.n[node]
             txt = _filetext(g, v["file"])
             code = txt[ln - 1].strip() if 0 < ln <= len(txt) else ""
+            noise = re.compile(r"^(\}+\)*;?|\)+;?|[\w$.]+,?|[\w$]+: [\w$.'\"]+,?|\.\.\.[\w$.]+,?|\]\)?;?)$")
             if not frames:
-                lo = max(v["line"], ln - 6)
-                ctx = [t.strip() for t in txt[lo - 1:ln - 1] if t.strip() and not t.strip().startswith(("//", "*", "/*", "@"))]
+                lo = max(v["line"], ln - 14)
+                ctx = [t.strip() for t in txt[lo - 1:ln - 1] if t.strip() and not t.strip().startswith(("//", "*", "/*", "@"))
+                       and not noise.match(t.strip())]
                 lines.append(f"    {v['name']}  {g.path(v['file'], ln, short=True)}")
                 for t in ctx[-5:]:
                     lines.append(f"        | {t[:150]}")
                 lines.append(f"        > {code[:170]}")
-                for e in g.out[node]:
+                seen = set()
+                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
-                    if lo <= (e["line"] or 0) <= ln and d["file"] and e["kind"] != "dispatch":
-                        lines.append(f"        {d['short']} :{e['line']} = {d['sig'][:160]}")
+                    if lo <= (e["line"] or 0) <= ln and e["kind"] != "dispatch" and d["id"] not in seen and d["short"] != "<init>":
+                        seen.add(d["id"])
+                        lines.append(f"        {d['short']} :{e['line']} = {d['sig'][:150]}" + (f"; {d['summary']}" if d.get("summary") else ""))
             else:
                 lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
+                done = []  # what this frame already did before the failing call
+                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
+                    d = g.n[e["dst"]]
+                    if v["line"] <= (e["line"] or 0) < ln and e["kind"] != "dispatch" and d["short"] != "<init>" and d["kind"] != "ext":
+                        w = side_effects(g, d["id"])
+                        done.append(f"{d['short']} :{e['line']}" + (f" (writes {', '.join(w[:4])})" if w else ""))
+                    elif v["line"] <= (e["line"] or 0) < ln and d["kind"] == "ext" and ext_verb(d) == "writes":
+                        done.append(f"{d['label']} :{e['line']}")
+                if done:
+                    lines.append("        before it, already ran: " + "; ".join(done[:6]))
             frames.append((node, ln))
             continue
         if not m:
@@ -1137,7 +1175,16 @@ def cmd_stack(args):
         top, tl = frames[-1]
         tv = g.n[top]
         txt = _filetext(g, tv["file"])
+        if not tv["file"].endswith((".java", ".kt")):  # skip the rest of the failing statement
+            depth = 0
+            for k in range(tl - 1, min(tv["end"], len(txt))):
+                depth += txt[k].count("(") + txt[k].count("{") + txt[k].count("[") - txt[k].count(")") - txt[k].count("}") - txt[k].count("]")
+                if depth <= 0:
+                    tl = k + 1
+                    break
         after = [t.strip() for t in txt[tl:min(tl + 4, tv["end"])] if t.strip()][:3]
+        if after and all(re.fullmatch(r"[})\];]+", a) for a in after):
+            after = ["nothing more (the failing call is its last statement)"]
         if after:
             lines.append(f"after the call, {tv['short']} does: " + " ".join(after)[:200])
         eps = tv["entries"]
