@@ -66,6 +66,35 @@ def norm_type(n):
     return re.sub(r"\s+", " ", s)[:120]
 
 
+def _strs(n):
+    """A string, or every string a ternary can give, as 'a | b'. None when any branch isn't a string."""
+    while n is not None and n.type == "parenthesized_expression" and n.named_children:
+        n = n.named_children[0]
+    if n is not None and n.type == "ternary_expression":
+        a, b = _strs(n.child_by_field_name("consequence")), _strs(n.child_by_field_name("alternative"))
+        if a is None or b is None:
+            return None
+        out = []
+        for x in (a + " | " + b).split(" | "):
+            if x not in out:
+                out.append(x)
+        return " | ".join(out)
+    return _str(n)
+
+
+def _descend(n, typ):
+    """Every node of a type under n, not entering nested functions or classes."""
+    if n is None:
+        return
+    st = list(reversed(n.named_children))
+    while st:
+        x = st.pop()
+        if x.type == typ:
+            yield x
+        if x.type not in ("arrow_function", "function_expression", "function_declaration", "class", "class_declaration"):
+            st.extend(reversed(x.named_children))
+
+
 def _str(n):
     """String or template literal -> text, with ${x} written {x}. None for anything else."""
     if n is None:
@@ -320,6 +349,15 @@ class Ext:
                   else body if body.type in ("string", "template_string") else None)
             if rv is not None and rv.type in ("string", "template_string", "identifier", "member_expression"):
                 m["retstr"] = _str(rv) if rv.type in ("string", "template_string") else "{" + _t(rv) + "}"
+            elif body.type == "statement_block":  # every return is a string: the first, with local string constants filled in
+                rets = [r.named_children[0] if r.named_children else None for r in _descend(body, "return_statement")]
+                if rets and all(r is not None and r.type in ("string", "template_string") for r in rets):
+                    loc = {}
+                    for d in _descend(body, "variable_declarator"):
+                        v = _strs(d.child_by_field_name("value"))
+                        if v is not None and " | " not in v:
+                            loc[_t(d.child_by_field_name("name"))] = v
+                    m["retstr"] = re.sub(r"\{([\w$]+)\}", lambda mm: loc.get(mm.group(1), mm.group(0)), _str(rets[0]))
         if extra:
             m.update(extra)
         return m
@@ -634,6 +672,21 @@ class Ext:
              "mods": ["abstract"] if c.type == "abstract_class_declaration" else [], "doc": _doc(c),
              "extends": [], "implements": [], "fields": {}, "methods": [], "consts": {}, "fannots": {}}
         self.heritage(c, t)
+        # Nest @Module({ providers: [{ provide: X, useFactory: (a: A) => ... }] }): the factory runs at startup
+        dnodes = [d for d in c.children if d.type == "decorator"]
+        if c.parent is not None and c.parent.type == "export_statement":
+            dnodes += [d for d in c.parent.children if d.type == "decorator"]
+        for d in dnodes:
+            for pr in _descend(d, "pair"):
+                if _t(pr.child_by_field_name("key")) != "useFactory":
+                    continue
+                fn = self.inner_fn(pr.child_by_field_name("value"))
+                if fn is None:
+                    continue
+                sib = {_t(q.child_by_field_name("key")): q.child_by_field_name("value") for q in pr.parent.named_children if q.type == "pair"}
+                prov = sib.get("provide")
+                pname = (_str(prov) if prov is not None and prov.type in ("string", "template_string") else _t(prov)) if prov is not None else "provider"
+                t["methods"].append(self.method(f"useFactory[{pname}]", pr, fn, extra={"factory": pname}))
         body = c.child_by_field_name("body")
         pending = []
         sigs = set()
@@ -670,6 +723,7 @@ class Ext:
                             if pd:
                                 t["fannots"][_t(p.child_by_field_name("pattern"))] = pd
                     meth = self.method("<init>", m, m, decs_here)
+
                     # this.x = new Y() / this.x = param: field types from the constructor body
                     for k, v in meth["locals"].items():
                         if k.startswith("this.") and k[5:] not in t["fields"]:
@@ -705,7 +759,7 @@ class Ext:
                     t["fields"][fname] = ""
                     if v is not None:
                         t.setdefault("fvals", {})[fname] = rx(v)
-                s = _str(v) if v is not None else None
+                s = _strs(v) if v is not None else None
                 if s is not None and ("readonly" in mods or "static" in mods):
                     t["consts"][fname] = s
             elif m.type in ("property_signature", "index_signature"):
@@ -715,6 +769,15 @@ class Ext:
                     t["fields"][_t(pn)] = norm_type(ty) if ty is not None else ""
             elif m.type == "class_static_block":
                 pass
+        # a field only ever set to strings (this.apiUrl = '...' in a constructor or init hook): its values
+        assigned = {}
+        for a in _descend(body, "assignment_expression"):
+            lft = a.child_by_field_name("left")
+            if lft is not None and lft.type == "member_expression" and _t(lft.child_by_field_name("object")) == "this":
+                assigned.setdefault(_t(lft.child_by_field_name("property")), []).append(_strs(a.child_by_field_name("right")))
+        for fk, vs in assigned.items():
+            if None not in vs and fk not in t["consts"] and fk not in t.get("fvals", {}):
+                t["consts"][fk] = " | ".join(dict.fromkeys(" | ".join(vs).split(" | ")))
         self.types.append(t)
         return t
 

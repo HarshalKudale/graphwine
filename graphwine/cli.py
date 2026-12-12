@@ -831,7 +831,55 @@ def cmd_grep(args):
         sc = g.in_scope(args.inn)
         files = {g.c[c]["file"] for c in sc}
         hits = [h for h in hits if h[0] in files]
+    if not hits and not args.F and len(pat.split()) >= 4:
+        th = template_hits(g, pat, globs)
+        if th:
+            frs, best = th
+            return _say(args, g, f"no exact hits for '{pat}'; it looks like a message built from a template. "
+                        f"Best match ({len(best)} of {len(frs)} fixed parts found together):", best)
     _say(args, g, f"{len(hits)} hits for '{pat}'" if hits else f"no hits for '{pat}'", hits)
+
+
+def _variable(tok):
+    t = tok.strip(".,;:!?()[]{}'\"`")
+    return (not t or any(ch.isdigit() for ch in t) or re.search(r"[/\\@#=<>$%]", t) is not None
+            or (len(t) >= 3 and t.isupper()) or re.fullmatch(r"[0-9a-f-]{8,}", t) is not None)
+
+
+def template_hits(g, pat, globs):
+    """A log line or error text that grep can't find verbatim: search its fixed parts and
+    return the place where most of them sit together (template literals, String.format, +)."""
+    from . import look
+    frs, run = [], []
+    for tok in pat.split() + [""]:
+        if tok and not _variable(tok):
+            run.append(tok)
+            continue
+        f = " ".join(run).strip(" .,;:!?'\"`")
+        if len(run) >= 2 or len(f) >= 10:
+            frs.append(f)
+        run = []
+    if len(frs) < 1:
+        return None
+    by_file = defaultdict(list)
+    for fr in frs:
+        for f, l, t in look.rg(g, fr, globs, fixed=True):
+            by_file[f].append((l, fr, t))
+    best, best_n = [], 0
+    for f, hs in by_file.items():
+        hs.sort()
+        for i, (l, _, _) in enumerate(hs):
+            win = [h for h in hs if l <= h[0] <= l + 8]
+            n = len({h[1] for h in win})
+            if n > best_n or (n == best_n and best and len(win) < len(best)):
+                best_n, best = n, [(f, h[0], h[2]) for h in win]
+    if best_n < max(1, min(2, len(frs))):
+        return None
+    seen, out = set(), []
+    for h in best:
+        if (h[0], h[1]) not in seen:
+            seen.add((h[0], h[1])); out.append(h)
+    return frs, out
 
 
 CONST = re.compile(r"^[A-Z][A-Z0-9_]+$")

@@ -4,6 +4,7 @@ into one vine, lay it out in 2D and save everything to .graphwine/graph.db."""
 import hashlib
 import json
 import marshal
+import zlib
 import os
 import re
 import sqlite3
@@ -14,7 +15,7 @@ from . import java, node, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "16"  # extractor output version; a change re-parses every file
+XV = "19"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -134,8 +135,8 @@ def ensure(root, libs=None, force=False, quiet=False):
         m, s, lib = on_disk[p]
         with open(p, "rb") as fh:
             data = java.extract(p, fh.read()) if p.endswith(".java") else ts.extract(p, fh.read())
-        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, marshal.dumps(data)))
-    files = [(r[0], r[1], marshal.loads(r[2])) for r in con.execute("select path, lib, data from files")]
+        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, zlib.compress(marshal.dumps(data), 1)))
+    files = [(r[0], r[1], marshal.loads(zlib.decompress(r[2]))) for r in con.execute("select path, lib, data from files")]
     Graph(files, os.path.abspath(root), roots).save(con)
     con.execute("insert or replace into meta values('xv', ?)", (XV,))
     con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))

@@ -385,8 +385,9 @@ class TSMixin:
         expr = expr.strip()
         if t is None or t.get("lang") != "ts":
             return None
-        if expr.endswith("()") and re.match(r"^[\w$]+(\.[\w$]+)*\(\)$", expr):  # A.name() that returns a constant
-            parts = expr[:-2].split(".")
+        mc = re.match(r"^([\w$]+(?:\.[\w$]+)*)\((.*)\)$", expr, re.S)
+        if mc:  # A.name(...) that returns a constant
+            parts = mc.group(1).split(".")
             fq = t["fqn"] if parts[0] == "this" else self.resolve_type(parts[0], t) if len(parts) == 2 else t.get("modfqn")
             if fq is None and len(parts) == 1:
                 d = t["fnimp"].get(parts[0]) if isinstance(t.get("fnimp"), dict) else None
@@ -424,11 +425,34 @@ class TSMixin:
             return "?"
         if t is None or t.get("lang") != "ts":
             return s
-        whole = re.fullmatch(r"\{([^{}]*)\}", s)
-        if whole:
-            v = self.ts_const(whole.group(1), t)
+        parts, i, depth, start = [], 0, 0, None  # split into text and top-level {placeholders}, braces balanced
+        for j, ch in enumerate(s):
+            if ch == "{":
+                if depth == 0:
+                    parts.append(("t", s[i:j])); start = j
+                depth += 1
+            elif ch == "}" and depth:
+                depth -= 1
+                if depth == 0:
+                    parts.append(("x", s[start + 1:j])); i = j + 1
+        if depth:
+            return s
+        parts.append(("t", s[i:]))
+        holes = [p for p in parts if p[0] == "x"]
+        if len(holes) == 1 and not "".join(p[1] for p in parts if p[0] == "t"):
+            v = self.ts_const(holes[0][1], t)
             return v if v is not None else s
-        return re.sub(r"\{([^{}]*)\}", lambda mm: self.ts_const(mm.group(1), t) or mm.group(0), s)
+        out = []
+        for kind, x in parts:
+            if kind == "t":
+                out.append(x)
+                continue
+            v = self.ts_const(x, t)  # a value with alternatives reads best, inside a longer string, as its first URL-like one
+            if v and " | " in v:
+                alts = v.split(" | ")
+                v = next((a for a in alts if re.match(r"https?://", a)), alts[0])
+            out.append(v if v else "{" + x + "}")
+        return "".join(out)
 
     def ann_render(self, v, t):
         if isinstance(v, list):
@@ -687,6 +711,8 @@ class TSMixin:
             if e is None and m["name"] == "<init>" and [c for c in m["calls"] if c[0] != "<init>"] and \
                     {a[0] for a in t["annots"]} & {"Injectable", "Controller", "Resolver", "Processor", "WebSocketGateway", "Module", "Catch"}:
                 e = ("init", f"INIT {t['name']} constructor")  # Nest builds it at startup
+            if e is None and m.get("factory") and m["calls"]:
+                e = ("init", f"INIT {m['factory']} factory in {t['name']}")
             if e:
                 self.ts_entries[key] = e
         # Express / Fastify / Koa: routes registered on routers, routers mounted under prefixes
@@ -939,6 +965,7 @@ class TSMixin:
                 if pr:
                     self.http_wrap[key] = (pr[0], w[1]) + pr[1:]
                     changed = True
+        used = set()
         for key, hk, raw, line, cond, opts in self._ts_sites:
             w = self.http_wrap.get(hk)
             if not w or key in self.http_wrap:
@@ -951,3 +978,10 @@ class TSMixin:
             url = self.ts_render(self.wrap_url(w, raw, opts), n["t"])
             k = self.ext_node(f"http:{verb}:{url}", "http", f"HTTP {verb} {url}")
             self.add_edge(key, k, "http", line, "exact", cond, via=hk)
+            used.add(hk)
+        # a wrapper's own call to '{input}' says nothing: its callers now carry the real URLs
+        for (src, dst, kind) in [e for e in self.edges if e[0] in used and e[2] == "http"]:
+            if re.fullmatch(r"http:[A-Z]+:\{[^{}]*\}", dst):
+                del self.edges[(src, dst, kind)]
+                if not any(e[1] == dst for e in self.edges):
+                    self.nodes.pop(dst, None)
