@@ -24,3 +24,22 @@ Q4	base	1	144729	4	19513	full
 Q5	gw	1	139712	2	8919	full
 Q5	gfy	1	144326	6	18813	full
 Q5	base	1	144063	5	16391	full
+Q4	gw	2	142958	4	17541	full	after full signatures in ls --public
+Q6	gw	1	147813	4	23589	full
+Q6	gfy	1	148122	6	26392	full
+Q6	base	1	158990	10	34270	full
+Q7	gw	1	144936	5	21836	full
+Q7	gfy	1	160836	12	49954	full
+Q7	base	1	160202	12	51184	full
+Q8	gw	1	147736	6	24287	full
+Q8	gfy	1	153889	7	29734	partial (leaves out GET /health)
+Q8	base	1	149978	6	26827	full
+Q9	gw	1	141217	3	13729	full
+Q9	gfy	1	146879	5	20723	full
+Q9	base	1	143742	4	17592	full
+Q10	gw	1	143224	3	17931	full
+Q10	gfy	1	150217	7	31637	full
+Q10	base	1	153212	11	40209	full
+Q11	gw	1	142880	4	17422	full
+Q11	gfy	1	142992	4	20525	full
+Q11	base	1	146897	6	26005	full

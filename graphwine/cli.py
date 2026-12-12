@@ -1117,6 +1117,42 @@ def cmd_ext(args):
          "\n".join(lines) or "no external calls found" + (f" matching '{q}'" if q else ""))
 
 
+def guards_before(txt, start, ln):
+    """`if (...)` statements between a function's start and line ln whose block throws or returns:
+    each one passed (did not exit) on the way to ln."""
+    out = []
+    k = start
+    while k < ln - 1:
+        t = txt[k - 1].strip()
+        m = re.match(r"^(?:\}\s*else\s+)?if\s*\((.*)", t)
+        if m:
+            cond, j = m.group(1), k
+            while cond.count("(") >= cond.count(")") and j < ln - 1 and not re.search(r"\)\s*\{?\s*$", cond):
+                j += 1
+                cond += " " + txt[j - 1].strip()
+            cond = re.sub(r"\)\s*\{?\s*$", "", cond).strip()
+            body = " ".join(x.strip() for x in txt[j:min(j + 8, ln - 1)])
+            depth, end = 0, ""
+            for ch_i, ch in enumerate(body):
+                end += ch
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+            ex = re.search(r"\bthrow new (\w+)\(\s*([^,)]{0,60})|\breturn\b", end)
+            if ex:
+                sc = re.search(r"StatusCodes\.(\w+)|HttpStatus\.(\w+)", end)
+                what = f"throws {ex.group(1)}" + (f"({sc.group(1) or sc.group(2)})" if sc else "") \
+                    if ex.group(0).startswith("throw") else "returns"
+                out.append(f":{k} if ({cond[:80]}) {what}")
+            k = j + 1
+            continue
+        k += 1
+    return out
+
+
 def cmd_stack(args):
     """Map a pasted Java or Node stack trace to graph functions and the entry points behind them."""
     g = load(args)
@@ -1169,7 +1205,7 @@ def cmd_stack(args):
             v = g.n[node]
             txt = _filetext(g, v["file"])
             code = txt[ln - 1].strip() if 0 < ln <= len(txt) else ""
-            noise = re.compile(r"^(\}+\)*;?|\)+;?|[\w$.]+,?|[\w$]+: [\w$.'\"]+,?|\.\.\.[\w$.]+,?|\]\)?;?)$")
+            noise = re.compile(r"^(\}+\)*;?|\)+;?|[\w$.]+,?|[\w$]+: [\w$.'\"]+,?|\.\.\.[\w$.]+,?|\]\)?;?|\}\)(: [^{]+)? \{|[\w$]+\??: [^=(]+;)$")
             if not frames:
                 lo = max(v["line"], ln - 14)
                 ctx = [t.strip() for t in txt[lo - 1:ln - 1] if t.strip() and not t.strip().startswith(("//", "*", "/*", "@"))
@@ -1185,7 +1221,13 @@ def cmd_stack(args):
                         seen.add(d["id"])
                         lines.append(f"        {d['short']} :{e['line']} = {d['sig'][:150]}" + (f"; {d['summary']}" if d.get("summary") else ""))
             else:
-                lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
+                call = code
+                j = ln
+                while call.count("(") > call.count(")") and j < min(ln + 10, len(txt)):
+                    call += " " + txt[j].strip()
+                    j += 1
+                call = re.sub(r"\s+", " ", re.sub(r"\(\{ ", "({", re.sub(r",\s*\}", " }", call)))
+                lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {call[:220]}")
                 done = []  # what this frame already did before the failing call
                 for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
@@ -1196,6 +1238,9 @@ def cmd_stack(args):
                         done.append(f"{d['label']} :{e['line']}")
                 if done:
                     lines.append("        before it, already ran: " + "; ".join(done[:6]))
+                chk = guards_before(txt, v["line"], ln)
+                if chk:
+                    lines.append("        checks it passed first: " + "; ".join(chk[:5]))
             frames.append((node, ln))
             continue
         if not m:
