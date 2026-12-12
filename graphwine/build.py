@@ -1,7 +1,9 @@
+from collections import Counter
 """Index a service: parse changed files, resolve calls, find entry points, merge per-entry maps
 into one vine, lay it out in 2D and save everything to .graphwine/graph.db."""
 import hashlib
 import json
+import marshal
 import os
 import re
 import sqlite3
@@ -11,6 +13,7 @@ from collections import defaultdict, deque
 from . import java, spring
 from .java import base_type, type_args
 
+XV = "5"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn"}
 SCHEMA = """
 create table if not exists meta(k text primary key, v text);
@@ -23,6 +26,7 @@ create table if not exists containers(id text primary key, kind text, name text,
   end int, parent text, annots text, ext text, impl text, fields text, pkg text, nfn int);
 create table if not exists entries(id text primary key, kind text, label text, reach int);
 create table if not exists tests(test text, fn text, depth int);
+create table if not exists sites(file text, line int, name text, tgt text);
 create index if not exists e_src on edges(src);
 create index if not exists e_dst on edges(dst);
 create index if not exists n_owner on nodes(owner);
@@ -61,6 +65,11 @@ def connect(root):
     os.makedirs(os.path.join(root, ".graphwine"), exist_ok=True)
     con = sqlite3.connect(db_path(root))
     con.executescript(SCHEMA)
+    for alt in ("alter table edges add column via text", "alter table sites add column tgt text"):
+        try:
+            con.execute(alt)
+        except sqlite3.OperationalError:
+            pass
     try:
         con.execute("create virtual table if not exists fts using fts5(id unindexed, name, sig, summary, file, label, tokenize='unicode61')")
     except sqlite3.OperationalError:
@@ -97,6 +106,8 @@ def ensure(root, libs=None, force=False, quiet=False):
     roots = get_roots(con, root if (libs is not None or not con.execute("select v from meta where k='roots'").fetchone()) else None, libs)
     on_disk = discover(roots)
     known = {r[0]: (r[1], r[2]) for r in con.execute("select path, mtime, size from files")}
+    xv = con.execute("select v from meta where k='xv'").fetchone()
+    force = force or not xv or xv[0] != XV
     changed = [p for p, (m, s, _) in on_disk.items() if force or known.get(p) != (m, s)]
     gone = [p for p in known if p not in on_disk]
     if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
@@ -107,9 +118,10 @@ def ensure(root, libs=None, force=False, quiet=False):
         m, s, lib = on_disk[p]
         with open(p, "rb") as fh:
             data = java.extract(p, fh.read())
-        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, json.dumps(data)))
-    files = [(r[0], r[1], json.loads(r[2])) for r in con.execute("select path, lib, data from files")]
+        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, marshal.dumps(data)))
+    files = [(r[0], r[1], marshal.loads(r[2])) for r in con.execute("select path, lib, data from files")]
     Graph(files, os.path.abspath(root)).save(con)
+    con.execute("insert or replace into meta values('xv', ?)", (XV,))
     con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))
     con.execute("insert or replace into meta values('build_ms', ?)", (str(int((time.time() - t0) * 1000)),))
     con.commit()
@@ -229,10 +241,15 @@ class Graph:
 
     # ---------- nodes ----------
     def mkey(self, t, m):
-        return f"{t['fqn']}#{m['name']}({','.join(base_type(p[0]) for p in m['params'])})"
+        sk = m.get("sk")
+        if sk is None:
+            sk = m["name"] + "(" + ",".join(base_type(p[0]) for p in m["params"]) + ")"
+        return t["fqn"] + "#" + sk
 
     def make_nodes(self):
         self.methods = defaultdict(list)   # fqn -> [(m, key)]
+        self.mbn = {}                      # (fqn, name) -> [(m, key)]
+        self._lk = {}
         self.repo = {}
         mbg = set()
         for fqn, t in self.types.items():
@@ -241,6 +258,7 @@ class Graph:
             if top.endswith("Example") and any(m["name"] == "createCriteria" for m in self.types.get(outer, {}).get("methods", [])):
                 mbg.add(fqn)
         self._mbg = mbg
+        self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
             self.repo[fqn] = spring.is_repo_iface(t, ext) or (
@@ -250,6 +268,10 @@ class Graph:
             for m in t["methods"]:
                 key = self.mkey(t, m)
                 self.methods[fqn].append((m, key))
+                self.mbn.setdefault((fqn, m["name"]), []).append((m, key))
+                if fqn in mbg and t["lib"]:
+                    self._mbgk.add(key)   # MyBatis Generator criteria: resolvable, never drawn, no node
+                    continue
                 cls = t["name"]
                 sub = "ctor" if m["name"] == "<init>" else ("acc" if m["acc"] else ("abstract" if m["abstract"] else ""))
                 if fqn in mbg:
@@ -350,6 +372,8 @@ class Graph:
                 ft, owner = self.field_type(fq, r[2])
                 if ft:
                     return ft, owner
+                if self.types.get(fq, {}).get("kind") == "enum" and r[2][:1].isupper():
+                    return fq, None  # Enum.CONSTANT
             return None, None
         if k == "call":
             if r[1][0] == "none":
@@ -382,20 +406,27 @@ class Graph:
         return None, None
 
     def lookup(self, fqn, name, argc, up=True):
+        ck = (fqn, name, argc, up)
+        hit = self._lk.get(ck)
+        if hit is not None:
+            return hit
         chain = [fqn] + (self.supers(fqn) if up else [])
         best = []
         for c in chain:
-            ms = [(m, k) for m, k in self.methods.get(c, []) if m["name"] == name]
+            ms = self.mbn.get((c, name))
             if not ms:
                 continue
             exact = [x for x in ms if argc < 0 or len(x[0]["params"]) == argc or
                      (x[0]["params"] and x[0]["params"][-1][0].endswith("...") and argc >= len(x[0]["params"]) - 1)]
             best = exact or ([] if name == "<init>" else ms)
             break
+        self._lk[ck] = best
         return best
 
     # ---------- calls ----------
-    def add_edge(self, src, dst, kind, line, conf, cond):
+    def add_edge(self, src, dst, kind, line, conf, cond, via=None):
+        if dst in self._mbgk or src in self._mbgk:
+            return
         k = (src, dst, kind)
         e = self.edges.get(k)
         if e:
@@ -403,6 +434,8 @@ class Graph:
             e["cond"] = min(e["cond"], cond)
         else:
             self.edges[k] = {"src": src, "dst": dst, "kind": kind, "line": line, "conf": conf, "cond": cond, "n": 1}
+        if via:
+            self.edges[k]["via"] = via
 
     def const_value(self, name, ctx):
         for c in [ctx["fqn"]] + self.supers(ctx["fqn"]):
@@ -449,18 +482,71 @@ class Graph:
         for key, n in self.nodes.items():
             if n["m"] is not None and n["kind"] in ("fn",) and n["sub"] not in ("acc", "ctor"):
                 names[(n["m"]["name"], len(n["params"]))].append(key)
+        # helpers that call a method by name on a parameter: dao.getClass().getMethod("insertList", ...).invoke(dao, ...)
+        self.refl = {}
+        for key, n in self.nodes.items():
+            m = n["m"]
+            if m is None:
+                continue
+            pnames = [p[1] for p in m["params"]]
+            for c in m["calls"]:
+                if c[0] in ("getMethod", "getDeclaredMethod") and c[5] and c[5][0] == "str":
+                    _, base = self.chain_names(c[1])
+                    if base and base[0] == "name" and base[1] in pnames:
+                        self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
+        self.sites = set()
         for key, n in list(self.nodes.items()):
             m, t = n["m"], n["t"]
             if m is None or n["kind"] == "ext":
                 continue
-            for name, r, argc, line, cond, a0 in m["calls"]:
-                done = self.resolve_one(key, t, m, name, r, argc, line, cond, a0, names)
+            for c in m["calls"]:
+                name, r, argc, line, cond, a0 = c[:6]
+                args = c[6] if len(c) > 6 else []
+                self._tgt = None
+                done = self.resolve_one(key, t, m, name, r, argc, line, cond, a0, names, args)
                 if done:
                     self.resolved += 1
+                    self.sites.add((n["file"], line, name, self._tgt or ""))
                 else:
                     self.unresolved += 1
+                if done and r[0] in ("none", "this") and self.refl:
+                    for hm, hk in self.lookup(t["fqn"], name, argc):
+                        for i, lit in self.refl.get(hk, ()):
+                            if i < len(args) and args[i][0] in ("name", "field", "call"):
+                                self.resolve_one(key, t, m, lit, args[i], -1, line, cond, None, names, [], via=hk)
 
-    def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names):
+    def by_args(self, hits, args, t, m):
+        """Pick overloads whose parameter types fit the argument types we can tell."""
+        if len(hits) < 2 or not args:
+            return hits
+        at = []
+        for a in args:
+            if a[0] == "lit":
+                at.append(a[1])
+            elif a[0] == "cls":
+                at.append("Class")
+            else:
+                tt, _ = self.typeof(a, t, m)
+                at.append(base_type(tt) if tt else None)
+        def fits(hm):
+            score = 0
+            for pp, a in zip(hm["params"], at):
+                pt = pp[0]
+                if a is None:
+                    continue
+                p = base_type(pt).rstrip(".")
+                if p == a or p in ("Object", "T", "E", "K", "V"):
+                    score += 1
+                elif (p in COLLECTIONISH) != (a in COLLECTIONISH) or (p == "String") != (a == "String"):
+                    return -1
+            return score
+        scored = [(fits(hm), (hm, hk)) for hm, hk in hits]
+        best = max(sc for sc, _ in scored)
+        if best < 0:
+            return hits
+        return [h for sc, h in scored if sc == best]
+
+    def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names, args=(), via=None):
         # --- externals that hang off library types (not from test code: test clients are not dependencies) ---
         is_test = self.nodes[key]["kind"] == "test"
         if name == "uri" and r[0] == "call" and not is_test:
@@ -477,14 +563,15 @@ class Graph:
             if not b and r[0] == "name":
                 b = {"restTemplate": "RestTemplate", "kafkaTemplate": "KafkaTemplate", "rabbitTemplate": "RabbitTemplate",
                      "jmsTemplate": "JmsTemplate", "streamBridge": "StreamBridge"}.get(r[1], "")
-            if r[0] == "call" and not name.startswith(("ops", "bound")):
+            redis_op = not name.startswith(("ops", "bound")) and not re.match(r"set[A-Z]|afterPropertiesSet$|getConnectionFactory$|execute", name)
+            if r[0] == "call" and redis_op:
                 _, base = self.chain_names(r)
                 bt, _ = self.typeof(base, t, m) if base[0] in ("name", "field") else (None, None)
                 if bt and base_type(bt) in spring.REDIS:
                     k = self.ext_node(f"cache:redis:{name}", "cache", f"REDIS {name}", short=name)
                     self.add_edge(key, k, "db", line, "exact", cond)
                     return True
-            if b in spring.REDIS and not name.startswith(("ops", "bound")):
+            if b in spring.REDIS and redis_op:
                 k = self.ext_node(f"cache:redis:{name}", "cache", f"REDIS {name}", short=name)
                 self.add_edge(key, k, "db", line, "exact", cond)
                 return True
@@ -550,7 +637,7 @@ class Graph:
                         if hits:
                             break
             if hits:
-                return self.link(key, hits, line, conf, cond)
+                return self.link(key, self.by_args(hits, args, t, m), line, conf, cond)
             return False
         tt, c2 = self.typeof(r, t, m)
         if tt:
@@ -560,15 +647,17 @@ class Graph:
             fq = self.resolve_type(r[1], t)  # static call: Foo.bar()
         if fq is None and r[0] == "name" and "." in r[1]:
             fq = self.resolve_type(r[1], t)
+        if via:
+            conf = "exact"
         if fq:
-            hits = self.lookup(fq, name, argc)
+            hits = self.by_args(self.lookup(fq, name, argc), args, t, m)
             if hits:
-                return self.link(key, hits, line, conf, cond)
+                return self.link(key, hits, line, conf, cond, via)
             if self.repo.get(fq):
                 ext = self.all_ext_supers(fq)
                 k = self.ext_node(f"{fq}#{name}", "db", f"DB {self.types[fq]['name']}.{name}", owner=fq, short=name)
                 self.nodes[k]["inherited"] = sorted(ext)
-                self.add_edge(key, k, "db", line, "exact", cond)
+                self.add_edge(key, k, "db", line, "exact", cond, via)
                 return True
             return False
         if tt and fq is None:
@@ -581,10 +670,12 @@ class Graph:
             hits += self.bean_providers.get(b, [])
             hits = [h for h in hits if h != key and h in self.nodes]
             if hits and len(hits) <= 4:
+                # one implementation or one @Bean of an injected library interface is what runs
                 for h in hits:
-                    self.add_edge(key, h, "call", line, "likely", cond)
+                    self.add_edge(key, h, "call", line, "exact" if len(hits) == 1 else "likely", cond)
                 return True
-        if tt is None and name not in COMMON:
+        static_lib = r[0] == "name" and r[1][:1].isupper() and not r[1].isupper()  # Lib.call(): a class we don't index
+        if tt is None and name not in COMMON and not static_lib:
             c = names.get((name, argc), []) if argc >= 0 else [k for (nm, _), ks in names.items() if nm == name for k in ks]
             c = [k for k in c if k != key]
             if 1 <= len(c) <= 3:
@@ -615,19 +706,21 @@ class Graph:
                     best = (k, path)
         return best[0] if best else None
 
-    def link(self, key, hits, line, conf, cond):
+    def link(self, key, hits, line, conf, cond, via=None):
         hm, hk = hits[0]
+        if getattr(self, "_tgt", 1) is None:
+            self._tgt = hk
         if len(hits) > 1:
             conf = "likely"
         tgt = self.nodes.get(hk)
         if tgt is None:
-            return False  # test-only or skipped
+            return hk in self._mbgk  # MyBatis criteria call: known, not drawn; else test-only or skipped
         if tgt["sub"] == "acc" or (tgt["sub"] == "ctor" and tgt["owner"] in getattr(self, "_mbg", ())):
             return True   # getters/setters: known, not drawn
         kind = {"db": "db", "http": "http", "queue": "queue"}.get(tgt["sub"] if tgt["kind"] == "ext" else "", "call")
         if "Async" in tgt["tags"]:
             kind = "async"
-        self.add_edge(key, hk, kind, line, conf, cond)
+        self.add_edge(key, hk, kind, line, conf, cond, via)
         return True
 
     def add_dispatch(self):
@@ -638,7 +731,9 @@ class Graph:
             for s in self.all_subs(t["fqn"]):
                 for sm, sk in self.methods.get(s, []):
                     if sm["name"] == m["name"] and len(sm["params"]) == len(m["params"]) and sk in self.nodes \
-                            and self.nodes[sk]["kind"] in ("fn",):
+                            and self.nodes[sk]["kind"] in ("fn",) \
+                            and all(base_type(a[0]) == base_type(b[0]) or len(base_type(a[0])) <= 1 or len(base_type(b[0])) <= 1
+                                    for a, b in zip(sm["params"], m["params"])):
                         self.add_edge(key, sk, "dispatch", sm["line"], "exact" if n["sub"] == "abstract" else "likely", 0)
 
     # ---------- entries, vine, layout ----------
@@ -791,14 +886,23 @@ class Graph:
         con.execute("delete from containers")
         con.execute("delete from entries")
         con.execute("delete from tests")
+        con.execute("delete from sites")
         try:
             con.execute("delete from fts")
         except sqlite3.OperationalError:
             pass
-        rel = lambda p: os.path.relpath(p, self.root) if p else ""
+        _rc = {}
+        def rel(p):
+            if not p:
+                return ""
+            r = _rc.get(p)
+            if r is None:
+                r = _rc[p] = os.path.relpath(p, self.root)
+            return r
         cids = {}
+        owners = {n["owner"] for n in self.nodes.values()}
         for fqn, t in self.types.items():
-            if t["lib"] and not any(n["owner"] == fqn for n in self.nodes.values()):
+            if t["lib"] and fqn not in owners:
                 continue
             cids[fqn] = short_id("c:" + fqn, taken)
         fcount = defaultdict(int)
@@ -823,7 +927,7 @@ class Graph:
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
                          json.dumps({"tags": n["tags"], "throws": n["throws"], "inherited": n.get("inherited", []),
-                                     "reflect": self.reflective(n)})))
+                                     "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",
                             (i, re.sub(r"([a-z])([A-Z])", r"\1 \2", n["name"]) + " " + n["name"], n["sig"], n["summary"],
@@ -831,12 +935,16 @@ class Graph:
             except sqlite3.OperationalError:
                 pass
         for e in edges:
-            con.execute("insert into edges values(?,?,?,?,?,?,?)",
-                        (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"]))
+            con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via) values(?,?,?,?,?,?,?,?)",
+                        (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"],
+                         ids.get(e.get("via"), "")))
+        con.executemany("insert into sites(file, line, name, tgt) values(?,?,?,?)",
+                        [(rel(f), ln, nm, ids.get(tk, tk)) for f, ln, nm, tk in self.sites])
+        rcount = Counter(e for x in reach for e in reach[x])
         for k, (kind, label) in self.entry.items():
             if k in ids:
                 con.execute("insert into entries values(?,?,?,?)",
-                            (ids[k], kind, label, sum(1 for x in reach if k in reach[x])))
+                            (ids[k], kind, label, rcount.get(k, 0)))
         con.executemany("insert into tests values(?,?,?)", tests)
         stats = {"files": len({t["file"] for t in self.types.values() if not t["lib"]}),
                  "lib_files": len({t["file"] for t in self.types.values() if t["lib"]}),
@@ -888,7 +996,7 @@ class Graph:
             for e in db:
                 nm = self.nodes[e["dst"]]["name"]
                 verbs[spring.db_verb(nm.split(".")[-1])].append(nm)
-            parts.append("; ".join(f"{v} db {', '.join(sorted(set(x))[:2])}" for v, x in verbs.items()))
+            parts.append("; ".join(f"{v} db {', '.join(sorted(set(x))[:8])}" + (" …" if len(set(x)) > 8 else "") for v, x in verbs.items()))
         for e in out[k]:
             if e["kind"] in ("http", "queue"):
                 parts.append("calls " + self.nodes[e["dst"]]["label"])
@@ -898,12 +1006,14 @@ class Graph:
                 parts.append("delegates to " + calls[0])
             elif calls:
                 parts.append(f"calls {len(calls)} fns: " + ", ".join(sorted(set(calls))[:3]) + (" …" if len(calls) > 3 else ""))
-        if self.reflective(n):
+        if self.reflective(n) and not k in self.refl:
             parts.append("calls code by reflection, so some callees are not in the graph")
+        elif k in self.refl:
+            parts.append("calls " + ", ".join(sorted({x[1] for x in self.refl[k]})) + " on its argument by reflection; callers' edges show the target")
         if n["throws"]:
             parts.append("throws " + ", ".join(n["throws"][:2]))
         if n["sub"] == "abstract":
             impls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] == "dispatch"]
             parts.append("interface; impl " + (", ".join(impls[:2]) if impls else "none in service"))
         s = "; ".join(p for p in parts if p)
-        return s[:180]
+        return s[:400]

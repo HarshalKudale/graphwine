@@ -250,7 +250,9 @@ def card(g, i, full=False):
     lines.append(f"  reached from {len(v['entries'])} entr{'y' if len(v['entries']) == 1 else 'ies'}" +
                  (": " + ", ".join(ent[:4]) + (" …" if len(ent) > 4 else "") if ent else "") +
                  f" · callers {len({e['src'] for e in ins})} · calls {len({e['dst'] for e in outs})} · tests {nt}")
-    lim = 30 if full else 6
+    lim = 30 if full else 8
+    # externals first: they are what a function does to the world
+    outs.sort(key=lambda e: (g.n[e["dst"]]["kind"] != "ext", e["line"] or 0))
     if ins:
         lines.append("  callers: " + ", ".join(fmt_edge(g, e, "src") for e in ins[:lim]) + (f", +{len(ins) - lim}" if len(ins) > lim else ""))
     if outs:
@@ -268,6 +270,8 @@ def fmt_edge(g, e, side):
     if g.n[j]["kind"] == "ext":
         s += f" [{KTAG.get(g.n[j]['sub'], 'ext')}]"
     marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "") + (" (impl)" if e["kind"] == "dispatch" else "")
+    if e.get("via") and e["via"] in g.n:
+        marks += f" (via {g.n[e['via']]['short']})"
     return s + marks + (f" :{e['line']}" if side == "src" and e["kind"] != "dispatch" else "")
 
 
@@ -435,6 +439,11 @@ def rg_check(g, i):
         for e in g.inn[x]:
             s = g.n[e["src"]]
             known.add((s["file"], e["line"]))
+    try:
+        sites = {(r[0], r[1]) for r in g.con.execute("select file, line from sites where name=?", (name,))}
+    except sqlite3.OperationalError:
+        sites = set()
+    decl = re.compile(rf"^\s*(@\w+(\([^)]*\))?\s+)*([\w.<>\[\],?]+\s+)+{name}\s*\([^)]*\)?\s*(throws\s+[\w., ]+)?\s*[;{{]?\s*$")
     extra = []
     for ln in out.splitlines():
         m = re.match(r"(.+?):(\d+):(.*)", ln)
@@ -442,6 +451,8 @@ def rg_check(g, i):
             continue
         rel = os.path.relpath(m.group(1), g.root)
         no = int(m.group(2))
+        if (rel, no) in sites or decl.match(m.group(3)):
+            continue  # resolved to another function with this name, or a declaration
         if (rel, no) in known or any(rel == g.n[x]["file"] and g.n[x]["line"] <= no <= g.n[x]["line"] + 2 for x in same):
             continue
         if re.search(rf"\b(public|private|protected|static|void)\b[^=]*\b{name}\s*\(", m.group(3)):
@@ -497,6 +508,16 @@ def cmd_trace(args):
     i = g.one(args.ref)
     v = g.n[i]
     lines = [f"{g.nm(i)}  {g.path(v['file'], v['line'], short=True)}"] + tree(g, i, "dst", args.d, args)
+    reach = walk(g, i, "dst", args.d)
+    ext = defaultdict(set)
+    for k in reach:
+        x = g.n[k]
+        if x["kind"] == "ext":
+            ext[KTAG.get(x["sub"], "ext")].add(x["name"] if x["sub"] == "db" else x["label"].split(" ", 1)[-1])
+        elif x["kind"] == "entry" and x["label"].startswith("BEAN") and k != i:
+            ext["beans"].add(x["label"][5:])
+    if ext:
+        lines.append("reaches " + "; ".join(f"{t}: {', '.join(sorted(v))}" for t, v in sorted(ext.items())))
     emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()]}, "\n".join(lines))
 
 
@@ -528,6 +549,61 @@ def cmd_path(args):
         emit(args, {"path": None}, "no path, and no common caller")
 
 
+REDIS_WRITE = re.compile(r"^(set|setIfAbsent|setIfPresent|getAndSet|delete|unlink|expire\w*|persist|rename\w*|increment|decrement|"
+                         r"put\w*|add|remove|leftPush\w*|rightPush\w*|leftPop|rightPop|pop|trim|move|convertAndSend)$")
+
+
+def ext_verb(v):
+    """reads / writes / calls for an external node."""
+    op = v["short"].split(".")[-1]
+    if v["sub"] == "cache":
+        return "writes" if REDIS_WRITE.match(op) else "reads"
+    if v["sub"] == "db":
+        from .spring import db_verb
+        return db_verb(op)
+    if v["sub"] == "queue":
+        return "writes"
+    return "calls"
+
+
+def cmd_touches(args):
+    """Entry points that reach a table, mapper, cache or remote service, in one answer."""
+    g = load(args)
+    q = " ".join(args.q).lower()
+    kinds = {"db": "db", "database": "db", "redis": "cache", "cache": "cache", "http": "http", "queue": "queue", "kafka": "queue"}
+    if q in kinds:
+        ext = [i for i, v in g.n.items() if v["kind"] == "ext" and v["sub"] == kinds[q]]
+    else:
+        ext = [i for i, v in g.n.items() if v["kind"] == "ext" and (q in v["label"].lower() or q in v["name"].lower())]
+    if args.writes:
+        ext = [i for i in ext if ext_verb(g.n[i]) == "writes"]
+    if args.reads:
+        ext = [i for i in ext if ext_verb(g.n[i]) == "reads"]
+    if not ext:
+        fail(f"no database, cache, HTTP or queue call matches '{' '.join(args.q)}'. Try: gw find {' '.join(args.q)} --kind ext")
+    per = defaultdict(set)
+    for i in ext:
+        for e in g.n[i]["entries"]:
+            per[e].add(i)
+    def lab(i):
+        v = g.n[i]
+        return v["label"] if v["sub"] != "db" else v["name"]
+    rows = sorted(per, key=lambda e: (g.ent.get(e, {}).get("kind", "") != "http", g.n[e]["label"]))
+    what = "write to" if args.writes else "read from" if args.reads else "touch"
+    lines = [f"{len(rows)} entry points {what} {' '.join(args.q)} ({len(ext)} operations)"]
+    shown, more = cap(rows, args, 40)
+    w = max((len(g.n[e]["label"]) for e in shown), default=0)
+    for e in shown:
+        ops = sorted({lab(i) for i in per[e]})
+        lines.append(f"  {g.n[e]['label']:<{w}}  {g.n[e]['name']} {e}  -> " + ", ".join(ops[:6]) + (f" +{len(ops) - 6}" if len(ops) > 6 else ""))
+    unreached = [i for i in ext if not g.n[i]["entries"]]
+    if unreached:
+        lines.append(f"{len(unreached)} more operations are not reached from any entry point")
+    if more:
+        lines.append(more)
+    emit(args, [{"entry": g.n[e]["label"], "id": e, "ops": sorted(lab(i) for i in per[e])} for e in rows], "\n".join(lines))
+
+
 def cmd_impact(args):
     g = load(args)
     ids = [g.one(r) for r in args.ref]
@@ -542,6 +618,14 @@ def cmd_impact(args):
     tests = [r[0] for r in tests]
     head = ", ".join(g.nm(i) for i in ids)
     lines = [f"impact of {head}: {len(fns)} fns above it, {len(ents)} entry points, {len(tests)} tests"]
+    rel = set(ids)
+    for i in ids:
+        rel |= {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
+    sites = sorted({(g.n[e["src"]]["name"], f":{e['line']}")
+                    for r in rel for e in g.inn[r] if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: x[1])
+    if sites:
+        ss, more = cap(sites, args, 12)
+        lines.append("called at: " + ", ".join(f"{n} {p}" for n, p in ss) + (f" {more.strip()}" if more else ""))
     if ents:
         lines.append("entry points:")
         es, more = cap(sorted(ents, key=lambda k: g.n[k]["label"]), args, 25)
@@ -663,6 +747,262 @@ def cmd_hook(args):
     print(hook.run(args.action, args.scope))
 
 
+# ---------------- grep-chain replacements ----------------
+
+def _filetext(g, rel, cache={}):
+    if rel not in cache:
+        try:
+            cache[rel] = open(os.path.join(g.root, rel), encoding="utf8", errors="replace").read().splitlines()
+        except OSError:
+            cache[rel] = []
+    return cache[rel]
+
+
+def _say(args, g, head, hits, data_extra=None, skip=None):
+    from . import look
+    lines, nf, no, eps = look.group(g, hits, args.all, skip=skip)
+    http = sorted(g.n[e]["label"] for e in eps if g.ent.get(e, {}).get("kind") == "http")
+    tail = []
+    if eps:
+        tail.append(f"reached from {len(eps)} entry points" + (f" ({len(http)} HTTP)" if http else ""))
+    emit(args, {"head": head, "hits": [{"file": f, "line": l, "text": t} for f, l, t in hits], "entries": sorted(g.n[e]["label"] for e in eps),
+                **(data_extra or {})},
+         "\n".join([head] + lines + tail) if hits else head)
+
+
+def cmd_grep(args):
+    """Search code text, answered as the functions (and entry points) the hits are in."""
+    from . import look
+    g = load(args)
+    pat = " ".join(args.pattern)
+    globs = ["*.java", "*.kt"] if args.code else None
+    hits = look.rg(g, pat, globs, fixed=args.F, icase=args.i, word=args.w)
+    if args.inn:
+        sc = g.in_scope(args.inn)
+        files = {g.c[c]["file"] for c in sc}
+        hits = [h for h in hits if h[0] in files]
+    _say(args, g, f"{len(hits)} hits for '{pat}'" if hits else f"no hits for '{pat}'", hits)
+
+
+CONST = re.compile(r"^[A-Z][A-Z0-9_]+$")
+
+
+def cmd_uses(args):
+    """Where a type, field, constant or config key is used, grouped by function with entry points."""
+    from . import look
+    g = load(args)
+    x = args.what.strip()
+    if re.match(r"^[a-z][\w\-]*(\.[\w\-\[\]]+)+$", x):
+        return uses_config(args, g, x)
+    if "." in x and x.split(".")[0][:1].isupper():
+        cls, mem = x.rsplit(".", 1)
+        return uses_member(args, g, cls.split(".")[-1], mem)
+    if CONST.match(x):
+        hits = look.rg(g, rf"\b{x}\b", ["*.java", "*.kt"])
+        return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
+    if x[:1].isupper():
+        hits = look.rg(g, rf"\b{re.escape(x)}\b", ["*.java", "*.kt", "*.xml"])
+        own = {c["file"] for c in g.c.values() if c["name"] == x}
+        hits = [h for h in hits if not h[2].lstrip().startswith(("import ", "package ")) and h[0] not in own]
+        ps = sum(1 for v in g.n.values() if any(re.search(rf"\b{x}\b", p[0]) for p in v["params"]) and v["sub"] != "acc")
+        rs = sum(1 for v in g.n.values() if v["ret"] and re.search(rf"\b{x}\b", v["ret"]) and v["sub"] != "acc")
+        return _say(args, g, f"type {x}: {len(hits)} references, as a parameter of {ps} fns, returned by {rs}", hits)
+    # a field or name that belongs to no class we can tell: fields of that name, then text
+    owners = [c for c in g.c.values() if x in json.loads(c["fields"] or "{}")]
+    if len(owners) == 1:
+        return uses_member(args, g, owners[0]["name"], x)
+    hits = look.rg(g, rf"\b{re.escape(x)}\b", ["*.java", "*.kt", "*.xml"])
+    _say(args, g, f"{x}: {len(hits)} text uses" + (f" (a field in {len(owners)} classes: pass Class.{x})" if owners else ""), hits)
+
+
+def uses_member(args, g, cls, mem):
+    from . import look
+    cs = [c for c in g.c.values() if c["name"] == cls or c["name"].endswith("." + cls)]
+    files = {c["file"] for c in cs}
+    hits = []
+    seen = set()
+    word = re.compile(rf"\b{re.escape(mem)}\b")
+    decl = re.compile(rf"^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|final|volatile|transient)\s+)*[\w.<>\[\], ?]+\s+{re.escape(mem)}\s*(=|;)")
+    for f in files:
+        for n, t in enumerate(_filetext(g, f), 1):
+            if word.search(t) and not decl.match(t) and not t.lstrip().startswith(("*", "//", "/*")):
+                hits.append((f, n, t))
+                seen.add((f, n))
+    # other classes: Cls.MEM, and accessor calls the graph resolved to this class
+    if CONST.match(mem):
+        for h in look.rg(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", ["*.java", "*.kt"]):
+            if (h[0], h[1]) not in seen:
+                hits.append(h)
+                seen.add((h[0], h[1]))
+    cap_ = mem[:1].upper() + mem[1:]
+    acc = {f"get{cap_}", f"set{cap_}", f"is{cap_}"}
+    crit = re.compile(rf"^and{re.escape(cap_)}(IsNull|IsNotNull|EqualTo|NotEqualTo|GreaterThan|GreaterThanOrEqualTo|LessThan|LessThanOrEqualTo|Like|NotLike|In|NotIn|Between|NotBetween)$")
+    rows = g.con.execute("select file, line, name, tgt from sites").fetchall()
+    for f, ln, nm, tgt in rows:
+        tk = g.n[tgt]["key"] if tgt in g.n else (tgt or "")
+        tcls = tk.split("#")[0].split(".")[-1]
+        if (nm in acc and tcls == cls) or (crit.match(nm) and tcls.startswith(cls + "Example")):
+            if (f, ln) not in seen:
+                t = _filetext(g, f)
+                hits.append((f, ln, t[ln - 1] if ln <= len(t) else nm))
+                seen.add((f, ln))
+    hits.sort()
+    via = " (incl. getter/setter calls" + (" and MyBatis criteria" if any(crit.match(h[2].split("(")[0].split(".")[-1].strip()) for h in hits) else "") + ")"
+    _say(args, g, f"{cls}.{mem}: {len(hits)} uses{via if hits else ''}", hits)
+
+
+def uses_config(args, g, key):
+    from . import look
+    defs = look.config_defs(g, key)
+    hits = look.rg(g, "${" + key, ["*.java", "*.kt", "*.xml", "*.yml", "*.yaml", "*.properties"], fixed=True)
+    head = [f"config {key}"]
+    for f, ln, k, val in defs[:8]:
+        head.append(f"  defined {g.path(f, ln, short=True)}  {k}: {val[:60]}")
+    if len(defs) > 8:
+        head.append(f"  +{len(defs) - 8} more keys under it")
+    if not defs:
+        head.append("  not defined in any yml/properties file in the index roots")
+    # @Value("${key}") -> the field it fills -> where that field is used
+    fields = []
+    for f, ln, t in hits:
+        if "@Value" in t and f.endswith(".java"):
+            tx = _filetext(g, f)
+            for s in tx[ln - 1: ln + 2]:
+                m = re.search(r"(\w+)\s*(=[^;]*)?;\s*$", s)
+                if m and "@Value" not in s.split(m.group(1))[0][-8:]:
+                    fields.append((f, m.group(1)))
+                    break
+    # @ConfigurationProperties(prefix = "...") binding a prefix of the key
+    parts = key.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        pre = ".".join(parts[:i])
+        for f, ln, t in look.rg(g, rf'prefix\s*=\s*"{re.escape(pre)}"|ConfigurationProperties\(\s*"{re.escape(pre)}"', ["*.java"]):
+            hits.append((f, ln, t))
+            fields.append((f, re.sub(r"[-_](\w)", lambda m: m.group(1).upper(), parts[i])))
+    out = list(hits)
+    seen = {(f, l) for f, l, _ in hits}
+    for f, fld in fields:
+        cls = os.path.basename(f).rsplit(".", 1)[0]
+        head.append(f"  bound to field {cls}.{fld}")
+        w = re.compile(rf"\b{re.escape(fld)}\b")
+        for n, t in enumerate(_filetext(g, f), 1):
+            if w.search(t) and (f, n) not in seen and not t.lstrip().startswith(("*", "//", "/*")) and not re.search(rf"[\w>\]]\s+{re.escape(fld)}\s*(=[^;]*)?;\s*$", t):
+                out.append((f, n, t))
+                seen.add((f, n))
+    out.sort()
+    _say(args, g, "\n".join(head) + ("\nused in:" if out else "\nno code reads it"), out)
+
+
+def cmd_apis(args):
+    """Every HTTP API: route, handler, request types, response type."""
+    g = load(args)
+    q = " ".join(args.q or []).lower()
+    es = [e for e in g.ent.values() if e["kind"] == "http"]
+    if q:
+        es = [e for e in es if q in e["label"].lower() or q in g.n[e["id"]]["name"].lower()]
+    es.sort(key=lambda e: (e["label"].split(" ", 1)[-1], e["label"]))
+    w = max([len(e["label"]) for e in es] or [0])
+    rows = []
+    for e in es:
+        v = g.n[e["id"]]
+        ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
+        rows.append(f"{e['label']:<{w}}  {v['name']}({ps}) -> {v['ret'] or 'void'}  {e['id']}")
+    other = len(g.ent) - len([e for e in g.ent.values() if e["kind"] == "http"])
+    shown, more = cap(rows, args, 300)
+    tail = [more] if more else []
+    if other and not q:
+        tail.append(f"+{other} non-HTTP entry points (gw entries)")
+    emit(args, [{"route": e["label"], "id": e["id"], "handler": g.n[e["id"]]["name"], "params": g.n[e["id"]]["params"],
+                 "returns": g.n[e["id"]]["ret"]} for e in es],
+         "\n".join([f"{len(es)} HTTP APIs" + (f" matching '{q}'" if q else "")] + shown + tail))
+
+
+def cmd_ext(args):
+    """Every external system the app calls: tables/mappers, caches, remote HTTP, queues, LLMs."""
+    g = load(args)
+    q = " ".join(args.q or []).lower()
+    by = defaultdict(lambda: defaultdict(set))
+    ents = defaultdict(set)
+    for i, v in g.n.items():
+        if v["kind"] != "ext":
+            continue
+        if q and q not in v["label"].lower() and q not in v["name"].lower() and q != (v["sub"] or "").lower():
+            continue
+        sub = {"cache": "redis"}.get(v["sub"], v["sub"] or "other")
+        grp = v["name"].split(".")[0] if v["sub"] == "db" else v["label"].split(" ", 2)[0] + (" " + v["label"].split(" ")[2] if v["sub"] == "http" and len(v["label"].split(" ")) > 2 else "")
+        op = v["short"] if v["sub"] == "db" else (v["label"].split(" ", 1)[1] if " " in v["label"] else v["label"])
+        if v["sub"] == "http":
+            grp, op = "HTTP", v["label"][5:]
+        by[sub][grp].add(op)
+        ents[(sub, grp)] |= set(v["entries"])
+    lines = []
+    for sub in sorted(by):
+        grps = by[sub]
+        nops = sum(len(o) for o in grps.values())
+        lines.append(f"{sub}: {len(grps)} {'tables/mappers' if sub == 'db' else 'targets'}, {nops} operations")
+        rows = sorted(grps, key=lambda k: -len(ents[(sub, k)]))
+        shown, more = cap(rows, args, 40)
+        for k in shown:
+            ops = sorted(grps[k])
+            lines.append(f"  {k}  {', '.join(ops[:6])}{f' +{len(ops) - 6}' if len(ops) > 6 else ''}  <- {len(ents[(sub, k)])} entry points")
+        if more:
+            lines.append(more)
+    emit(args, {s: {k: sorted(o) for k, o in grps.items()} for s, grps in by.items()},
+         "\n".join(lines) or "no external calls found" + (f" matching '{q}'" if q else ""))
+
+
+def cmd_stack(args):
+    """Map a pasted Java stack trace to graph functions and the entry points behind them."""
+    g = load(args)
+    text = open(args.file).read() if args.file and args.file != "-" else sys.stdin.read()
+    fr = re.compile(r"at\s+([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
+    byfqn = defaultdict(list)
+    for i, c in g.c.items():
+        byfqn[c["fqn"]].append(c)
+    from . import look
+    loc = look.Locator(g)
+    lines, frames, skipped = [], [], 0
+    for raw in text.splitlines():
+        s = raw.strip()
+        m = fr.search(s)
+        if not m:
+            if s and not s.startswith("..."):
+                if skipped:
+                    lines.append(f"    ... {skipped} library frames")
+                    skipped = 0
+                lines.append(s[:160])
+            continue
+        cls, meth, _, ln = m.group(1), m.group(2), m.group(3), int(m.group(4) or 0)
+        cs = byfqn.get(cls.replace("$", ".")) or byfqn.get(cls.split("$")[0])
+        node = None
+        if cs:
+            kind, i = loc.at(cs[0]["file"], ln) if ln else (None, None)
+            if kind == "fn":
+                node = i
+            else:
+                cand = [k for k, v in g.n.items() if v["owner"] in {c["id"] for c in cs} and v["short"] == meth]
+                node = cand[0] if len(cand) == 1 else None
+        if node is None:
+            skipped += 1
+            continue
+        if skipped:
+            lines.append(f"    ... {skipped} library frames")
+            skipped = 0
+        v = g.n[node]
+        frames.append(node)
+        lines.append(f"    {v['name']} {node}  {g.path(v['file'], ln, short=True)}")
+    if skipped:
+        lines.append(f"    ... {skipped} library frames")
+    if frames:
+        top = frames[-1]
+        eps = g.n[top]["entries"]
+        lines.append("entry points that reach the outermost project frame: " +
+                     (", ".join(g.n[e]["label"] for e in eps[:8]) + (f" +{len(eps) - 8}" if len(eps) > 8 else "") if eps else "none (framework-called)"))
+    else:
+        lines.append("no frame matches a function in this index")
+    emit(args, {"frames": frames}, "\n".join(lines))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="gw", description="graphwine: a 2D function map of a service, for agents")
     ap.add_argument("-C", help="run as if started in this directory")
@@ -700,6 +1040,9 @@ def main(argv=None):
     add("callees", cmd_callees, "what this calls", ref, depth(1))
     add("trace", cmd_trace, "call tree down from an entry point or function", ref, depth(8))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
+    add("touches", cmd_touches, "entry points that reach a table, mapper, cache or remote service (db|redis|http|queue or a name)",
+        lambda p: p.add_argument("q", nargs="+"), lambda p: p.add_argument("--writes", action="store_true"),
+        lambda p: p.add_argument("--reads", action="store_true"))
     add("impact", cmd_impact, "what is affected if this changes: fns, entry points, tests", lambda p: p.add_argument("ref", nargs="+"), depth(0), norg)
     add("tests", cmd_tests, "tests that reach this function", ref)
     add("changed", cmd_changed, "impact of functions changed in a git diff", lambda p: p.add_argument("range", nargs="?"), depth(0), norg)
@@ -708,6 +1051,17 @@ def main(argv=None):
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
     add("loose", cmd_loose, "functions no entry point reaches")
+    p = add("grep", cmd_grep, "search code text; hits come back as the functions and entry points they are in",
+            lambda p: p.add_argument("pattern", nargs="+"), lambda p: p.add_argument("-F", action="store_true", help="fixed string"),
+            lambda p: p.add_argument("-i", action="store_true"), lambda p: p.add_argument("-w", action="store_true"),
+            lambda p: p.add_argument("--code", action="store_true", help="java only, skip xml/yml"),
+            lambda p: p.add_argument("--in", dest="inn", help="class, file or package"))
+    add("uses", cmd_uses, "where a type, Class.field, CONSTANT or config.key is used, by function and entry point",
+        lambda p: p.add_argument("what"))
+    add("apis", cmd_apis, "every HTTP API: route, handler, request and response types", lambda p: p.add_argument("q", nargs="*"))
+    add("ext", cmd_ext, "every external system called: tables, caches, remote HTTP, queues", lambda p: p.add_argument("q", nargs="*"))
+    add("stack", cmd_stack, "map a pasted stack trace (stdin or file) to functions and entry points",
+        lambda p: p.add_argument("file", nargs="?"))
     p = add("serve", cmd_serve, "open the 2D map in a browser", lambda p: p.add_argument("--port", type=int, default=7878))
     p = add("export", cmd_export, "write the map as one static HTML file", lambda p: p.add_argument("out"),
             lambda p: p.add_argument("dirs", nargs="*"), lambda p: p.add_argument("--title", default="graphwine"))

@@ -1,7 +1,7 @@
 # Benchmark: graphwine vs Graphify vs grep on macrozheng/mall
 
 Codebase: macrozheng/mall, modules mall-admin (service, 154 files) plus mall-common, mall-security and mall-mbg (412 Java files, about 78k lines).
-Each of the 8 questions ran three times, once per tool, each in a fresh Claude Opus 5.5 subagent with only a shell, its own copy of the code and that tool's agent instructions
+Each of the 8 questions ran three times, once per tool, each in a fresh agent with only a shell, its own copy of the code and that tool's agent instructions
 (`agent-snippet-graphwine.md`, and the CLAUDE.md section that `graphify claude install` writes for Graphify 0.9.129).
 Tokens in `runs.tsv` are the agent's final context size; subtract the no-tool calibration run (134,100) to get tokens added by the work. One run per cell.
 

@@ -4,6 +4,7 @@ Receiver expressions are kept as small lists so the resolver can type them later
   ["none"] ["this"] ["super"] ["name",x] ["field",rx,name] ["call",rx,name,argc]
   ["new",T] ["cast",T] ["lit",T] ["other"]
 """
+import functools
 import hashlib
 import re
 
@@ -23,6 +24,7 @@ def _t(n):
     return n.text.decode("utf8", "replace") if n is not None else ""
 
 
+@functools.lru_cache(maxsize=65536)
 def base_type(t):
     """'java.util.List<Owner>[]' -> 'List'; keeps it simple for keys and lookups."""
     t = re.sub(r"<.*>", "", t or "").replace("[]", "").replace("...", "").strip()
@@ -31,7 +33,16 @@ def base_type(t):
     return t.split(".")[-1] if t else t
 
 
+@functools.lru_cache(maxsize=65536)
+def _type_args(t):
+    return tuple(_type_args_raw(t))
+
+
 def type_args(t):
+    return list(_type_args(t))
+
+
+def _type_args_raw(t):
     m = re.search(r"<(.*)>", t or "")
     if not m:
         return []
@@ -165,6 +176,23 @@ def _arg0(args):
     return None
 
 
+def _args(args):
+    """Every argument's expression shape (capped), for overloads and reflection helpers."""
+    if args is None:
+        return []
+    out = []
+    for a in args.named_children[:6]:
+        if a.type == "class_literal":
+            out.append(["cls", _t(a.named_children[0]) if a.named_children else ""])
+        elif a.type in ("decimal_integer_literal", "hex_integer_literal"):
+            out.append(["lit", "int"])
+        elif a.type in ("true", "false"):
+            out.append(["lit", "boolean"])
+        else:
+            out.append(rx(a))
+    return out
+
+
 class _Body:
     def __init__(self):
         self.calls, self.locals, self.throws = [], {}, []
@@ -188,12 +216,12 @@ class _Body:
                 args = c.child_by_field_name("arguments")
                 self.calls.append([_t(c.child_by_field_name("name")), rx(c.child_by_field_name("object")),
                                    len(args.named_children) if args is not None else 0,
-                                   c.start_point[0] + 1, self.cond_of(c, stop), _arg0(args)])
+                                   c.start_point[0] + 1, self.cond_of(c, stop), _arg0(args), _args(args)])
             elif ty == "object_creation_expression":
                 args = c.child_by_field_name("arguments")
                 tn = _t(c.child_by_field_name("type"))
                 self.calls.append(["<init>", ["new", tn], len(args.named_children) if args is not None else 0,
-                                   c.start_point[0] + 1, self.cond_of(c, stop), None])
+                                   c.start_point[0] + 1, self.cond_of(c, stop), None, _args(args)])
                 if c.parent is not None and c.parent.type == "throw_statement":
                     self.throws.append(base_type(tn))
             elif ty == "method_reference":
@@ -346,6 +374,7 @@ def extract(path, data):
                 t["methods"].append({
                     "name": mname, "ret": "" if is_ctor else _t(m.child_by_field_name("type")),
                     "params": params, "annots": _annotations(mods), "mods": _mod_words(mods),
+                    "sk": mname + "(" + ",".join(base_type(p[0]) for p in params) + ")",
                     "line": m.start_point[0] + 1, "end": m.end_point[0] + 1,
                     "doc": _doc(m), "calls": b.calls, "locals": b.locals,
                     "throws": sorted(set(thr) | set(b.throws)), "abstract": bodyn is None,

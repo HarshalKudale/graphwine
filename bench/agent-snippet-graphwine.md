@@ -1,10 +1,9 @@
 ## graphwine
 
-mall-admin has a function graph at mall-admin/.graphwine/ (built with mall-common, mall-security and mall-mbg as libraries). Run every gw command from /tmp/bench/gw/mall-admin.
+mall-admin has a code index (mall-common, mall-security, mall-mbg included). Run gw from /tmp/bench/gw/mall-admin. Use gw instead of grep/find/cat; read a file only at a line gw points to. Answers already include file:line and the entry points (HTTP routes, beans, filters) that reach each hit, and callers are cross-checked with rg, so don't re-verify.
 
-Rules:
-- Use gw before your first grep or source-file read for a codebase question. Answers are compact: short ids, file:line, `?` marks a guessed edge, `(if)` a conditional call, `(impl)` interface dispatch.
-- `gw find TEXT` finds functions, classes and routes. `gw node FN` shows signature, what it does, takes, returns, throws, callers, calls and the entry points that reach it. `gw src FN` prints just that function's source.
-- `gw callers FN -d 3` walks callers up to entry points and cross-checks with rg, so do not grep again to confirm. `gw callees FN` and `gw trace FN` walk down (trace ends at db, http, queue and cache externals).
-- `gw impact FN` lists the entry points, call paths and tests a change would touch. `gw path A B` gives the shortest call path. `gw ls CLASS|FILE` lists a class's methods (`--public`, `--fields`). `gw tests FN` lists tests. `gw takes TYPE` / `gw returns TYPE` find functions by type. `gw entries` lists endpoints, listeners, jobs and beans.
-- Read raw files only for the lines these commands point to. Add --json for machine output.
+- `gw find TEXT` functions, classes, routes · `gw node FN` signature, summary, callers, calls · `gw src FN` its source · `gw ls CLASS --public`
+- `gw callers FN -d 3` · `gw trace FN|"GET /route"` call tree + every db/redis/http it reaches · `gw path A B` · `gw impact FN` call sites + affected endpoints
+- `gw touches db|redis|http|NAME --writes|--reads` endpoints reaching a table, mapper or cache · `gw apis [text]` all HTTP APIs · `gw ext` all external systems
+- `gw uses Type|Class.field|CONST|config.key` where it is used · `gw grep TEXT` text search, answered per function and endpoint · `gw stack < trace.txt` map a stack trace
+Marks: `(if)` conditional, `⇒` interface dispatch, `(via X)` call made through helper X.
