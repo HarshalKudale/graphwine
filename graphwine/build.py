@@ -10,11 +10,13 @@ import sqlite3
 import time
 from collections import defaultdict, deque
 
-from . import java, spring
+from . import java, node, spring, ts
 from .java import base_type, type_args
+from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "6"  # extractor output version; a change re-parses every file
-SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn"}
+XV = "10"  # extractor output version; a change re-parses every file
+SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
+             "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
 create table if not exists meta(k text primary key, v text);
 create table if not exists files(path text primary key, mtime real, size int, lib int, data text);
@@ -38,7 +40,20 @@ COMMON = {"get", "set", "map", "of", "apply", "accept", "equals", "hashCode", "t
           "run", "call", "orElse", "orElseThrow", "value", "name", "values", "valueOf", "close", "info", "debug",
           "warn", "error", "format", "append", "length", "subscribe", "then", "flatMap", "just", "block"}
 OPTIONALISH = {"Optional", "Mono", "Future", "CompletableFuture", "AtomicReference", "ResponseEntity", "Supplier"}
-COLLECTIONISH = {"List", "Set", "Collection", "Iterable", "ArrayList", "LinkedList", "HashSet", "Flux", "Stream", "Page", "Slice"}
+COLLECTIONISH = {"List", "Set", "Collection", "Iterable", "ArrayList", "LinkedList", "HashSet", "Flux", "Stream", "Page", "Slice",
+                 "Array", "ReadonlyArray", "AsyncIterable", "IterableIterator"}
+
+
+def ts_param(p):
+    """TS parameter for a signature: destructured objects shown by their names, long inline types elided."""
+    name, typ = p[1], re.sub(r"\s+", " ", p[0] or "")
+    if name.startswith("{"):
+        name = "{" + ", ".join(re.findall(r"(?:^\{|,)\s*(?:\.\.\.)?([\w$]+)", name)) + "}"
+    if typ.startswith("{") and len(typ) > 30:
+        typ = "{…}"
+    elif len(typ) > 60:
+        typ = typ[:57] + "…"
+    return f"{name}: {typ}" if typ else name
 
 
 def short_id(key, taken):
@@ -82,8 +97,9 @@ def discover(dirs):
     for d, lib in dirs:
         for base, subdirs, files in os.walk(d):
             subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS and not s.startswith(".")]
+            web = re.search(r"[/\\](resources|webapp)([/\\]|$)", base) is not None
             for f in files:
-                if f.endswith(".java"):
+                if f.endswith(".java") or (ts.is_source(f) and not web):
                     p = os.path.join(base, f)
                     st = os.stat(p)
                     out[os.path.abspath(p)] = (st.st_mtime, st.st_size, lib)
@@ -117,10 +133,10 @@ def ensure(root, libs=None, force=False, quiet=False):
     for p in changed:
         m, s, lib = on_disk[p]
         with open(p, "rb") as fh:
-            data = java.extract(p, fh.read())
+            data = java.extract(p, fh.read()) if p.endswith(".java") else ts.extract(p, fh.read())
         con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, marshal.dumps(data)))
     files = [(r[0], r[1], marshal.loads(r[2])) for r in con.execute("select path, lib, data from files")]
-    Graph(files, os.path.abspath(root)).save(con)
+    Graph(files, os.path.abspath(root), roots).save(con)
     con.execute("insert or replace into meta values('xv', ?)", (XV,))
     con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))
     con.execute("insert or replace into meta values('build_ms', ?)", (str(int((time.time() - t0) * 1000)),))
@@ -128,18 +144,20 @@ def ensure(root, libs=None, force=False, quiet=False):
     return con, len(changed) + len(gone)
 
 
-class Graph:
-    def __init__(self, files, root):
+class Graph(TSMixin):
+    def __init__(self, files, root, roots=()):
         self.root = root
         self.types = {}          # fqn -> type dict (+ file ctx)
         self.simple = defaultdict(list)
         self.by_pkg = defaultdict(set)
+        self.prep_ts(files, roots or [[root, 0]])
         for path, lib, f in files:
-            is_test = "/src/test/" in path.replace("\\", "/")
+            tsf = f.get("lang") == "ts"
+            is_test = ts.is_test_path(path) if tsf else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
-                         static_imports=f["static_imports"], lib=lib, test=is_test)
+                         static_imports=f["static_imports"], lib=lib, test=is_test, **f.get("tsctx", {}))
                 self.types[fqn] = t
                 self.simple[t["name"].split(".")[-1]].append(fqn)
                 self.by_pkg[f["package"]].add(fqn)
@@ -148,6 +166,7 @@ class Graph:
         self.ext_supers = {}      # fqn -> external super names
         self.resolve_supers()
         self.make_nodes()
+        self.ts_find_entries()
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
@@ -156,13 +175,23 @@ class Graph:
     def resolve_type(self, name, ctx):
         if not name:
             return None
-        raw = re.sub(r"<.*>", "", name).replace("[]", "").replace("...", "").strip().split()[-1]
+        raw = re.sub(r"<.*>", "", name).replace("[]", "").replace("...", "").strip()
+        if not raw:
+            return None
+        raw = raw.split()[-1]
         if raw in self.types:
             return raw
         parts = raw.split(".")
         head, rest = parts[0], parts[1:]
         cand = None
-        if ctx is not None:
+        if ctx is not None and ctx.get("lang") == "ts":
+            if head in ctx["tsmap"]:
+                cand = ctx["tsmap"][head]
+            elif ctx["pkg"] + "." + head in self.types:
+                cand = ctx["pkg"] + "." + head
+            elif head in ctx["extimp"] or head in ctx["fnimp"] or head in ctx["valimp"]:
+                return None
+        elif ctx is not None:
             # nested classes of this class and its enclosing classes
             enc = ctx["fqn"]
             while enc:
@@ -261,7 +290,7 @@ class Graph:
         self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = spring.is_repo_iface(t, ext) or (
+            self.repo[fqn] = t.get("lang") != "ts" and spring.is_repo_iface(t, ext) or (t.get("lang") != "ts" and
                 t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
                 and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"]))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
@@ -294,9 +323,16 @@ class Graph:
                             kind, sub, label = "ext", "http", f"HTTP {verb or 'ANY'} {host}{p}"
                 if kind == "fn" and t["kind"] == "interface" and not m["abstract"]:
                     sub = "default"
-                params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
                 shown = cls.split(".")[-1] if m["name"] == "<init>" else m["name"]
-                sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
+                if t.get("lang") == "ts":
+                    params = ", ".join(ts_param(p) for p in m["params"])
+                    pre = " ".join(x for x in m["mods"] if x in ("private", "protected", "static", "abstract"))
+                    ret = re.sub(r"\s+", " ", m["ret"] or "")
+                    ret = ret if len(ret) <= 60 else ret[:57] + "…"
+                    sig = (pre + " " if pre else "") + f"{shown}({params})" + (f": {ret}" if ret else "")
+                else:
+                    params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
+                    sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
                 self.nodes[key] = {
                     "key": key, "name": f"{cls}.{shown}" if m["name"] != "<init>" else f"{cls}.<init>",
                     "short": shown, "kind": kind, "sub": sub, "sig": sig, "ret": m["ret"],
@@ -359,6 +395,8 @@ class Graph:
             for p in m["params"]:
                 if p[1] == x:
                     return p[0], ctx
+            if ctx is not None and ctx.get("lang") == "ts":
+                return self.ts_typeof_name(x, ctx, m, depth)
             ft, owner = self.field_type(ctx["fqn"], x)
             if ft:
                 return ft, owner
@@ -374,8 +412,20 @@ class Graph:
                     return ft, owner
                 if self.types.get(fq, {}).get("kind") == "enum" and r[2][:1].isupper():
                     return fq, None  # Enum.CONSTANT
+                for c in [fq] + self.supers(fq):
+                    fv = self.types.get(c, {}).get("fvals", {}).get(r[2])
+                    if fv is not None:
+                        return self.typeof(fv, self.types[c], EMPTY_M, depth + 1)
+                if self.types.get(fq, {}).get("kind") == "module":
+                    d = self.types[fq].get("vals", {}).get(r[2])
+                    if d is not None:
+                        return self.typeof(d, self.types[fq], EMPTY_M, depth + 1)
             return None, None
         if k == "call":
+            tsx = ctx is not None and ctx.get("lang") == "ts"
+            if tsx:
+                tt, owner = self.ts_typeof_call(r, ctx, m, depth)
+                return (self.unwrap(tt) or None), owner
             if r[1][0] == "none":
                 hits = self.lookup(ctx["fqn"], r[2], r[3], up=True)
             else:
@@ -418,7 +468,7 @@ class Graph:
                 continue
             exact = [x for x in ms if argc < 0 or len(x[0]["params"]) == argc or
                      (x[0]["params"] and x[0]["params"][-1][0].endswith("...") and argc >= len(x[0]["params"]) - 1)]
-            best = exact or ([] if name == "<init>" else ms)
+            best = exact or ([] if name == "<init>" and self.types.get(c, {}).get("lang") != "ts" else ms)
             break
         self._lk[ck] = best
         return best
@@ -495,6 +545,12 @@ class Graph:
                     if base and base[0] == "name" and base[1] in pnames:
                         self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
         self.sites = set()
+        self._ts_sites = []
+        self.ts_names = defaultdict(list)
+        for (nm, _), ks in names.items():
+            for k in ks:
+                if self.nodes[k]["t"].get("lang") == "ts" and nm != "<module>" and not nm.startswith("<"):
+                    self.ts_names[nm].append(k)
         for key, n in list(self.nodes.items()):
             m, t = n["m"], n["t"]
             if m is None or n["kind"] == "ext":
@@ -503,7 +559,8 @@ class Graph:
                 name, r, argc, line, cond, a0 = c[:6]
                 args = c[6] if len(c) > 6 else []
                 self._tgt = None
-                done = self.resolve_one(key, t, m, name, r, argc, line, cond, a0, names, args)
+                done = self.resolve_one(key, t, m, name, r, argc, line, cond, a0, names, args,
+                                        raw=c[7] if len(c) > 7 else None, opts=c[8] if len(c) > 8 else {})
                 if done:
                     self.resolved += 1
                     self.sites.add((n["file"], line, name, self._tgt or ""))
@@ -514,6 +571,8 @@ class Graph:
                         for i, lit in self.refl.get(hk, ()):
                             if i < len(args) and args[i][0] in ("name", "field", "call"):
                                 self.resolve_one(key, t, m, lit, args[i], -1, line, cond, None, names, [], via=hk)
+        if self.has_ts:
+            self.ts_wrappers()
 
     def by_args(self, hits, args, t, m):
         """Pick overloads whose parameter types fit the argument types we can tell."""
@@ -546,10 +605,14 @@ class Graph:
             return hits
         return [h for sc, h in scored if sc == best]
 
-    def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names, args=(), via=None):
+    def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names, args=(), via=None, raw=None, opts=None):
         # --- externals that hang off library types (not from test code: test clients are not dependencies) ---
         is_test = self.nodes[key]["kind"] == "test"
-        if name == "uri" and r[0] == "call" and not is_test:
+        tsx = t.get("lang") == "ts"
+        self._opts = opts or {}
+        if tsx and not is_test and name != "<init>" and self.ts_ext(key, t, m, name, r, argc, line, cond, a0, args, raw, opts or {}):
+            return True
+        if name == "uri" and r[0] == "call" and not is_test and not tsx:
             chain, base = self.chain_names(r)
             verb = next((spring.HTTP_VERBS[c] for c in chain if c in spring.HTTP_VERBS), None)
             if verb or "method" in chain:
@@ -557,7 +620,7 @@ class Graph:
                 k = self.ext_node(f"http:{verb or 'HTTP'}:{url}", "http", f"HTTP {verb or 'ANY'} {url}")
                 self.add_edge(key, k, "http", line, "exact", cond)
                 return True
-        if r[0] in ("name", "field", "call") and not is_test:
+        if r[0] in ("name", "field", "call") and not is_test and not tsx:
             tt, c2 = self.typeof(r, t, m)
             b = base_type(tt) if tt else ""
             if not b and r[0] == "name":
@@ -597,8 +660,8 @@ class Graph:
                     self.add_edge(key, k, "http", line, "likely", cond)
                     return True
         # --- web tests: mockMvc.perform(get("/owners/2")) or client.get().uri("/owners/2") reach the handler ---
-        if is_test and a0 and a0[0] == "str" and a0[1].startswith("/") and name in ("get", "post", "put", "delete", "patch", "uri", "request"):
-            verb = name.upper() if name in spring.HTTP_VERBS else None
+        if is_test and a0 and a0[0] == "str" and a0[1].startswith("/") and name in ("get", "post", "put", "delete", "patch", "uri", "request", "del"):
+            verb = name.upper() if name in spring.HTTP_VERBS else ("DELETE" if name == "del" else None)
             if name == "uri":
                 chain, _ = self.chain_names(r)
                 verb = next((spring.HTTP_VERBS[c] for c in chain if c in spring.HTTP_VERBS), None)
@@ -617,10 +680,14 @@ class Graph:
                 fq = s[0] if s else None
             if fq:
                 hits = [x for x in self.lookup(fq, "<init>", argc, up=False)]
+                if not hits and self.types.get(fq, {}).get("lang") == "ts":  # no constructor of its own: the parent's runs
+                    hits = [x for x in self.lookup(fq, "<init>", argc, up=True)]
                 if hits:
                     self.add_edge(key, hits[0][1], "call", line, "exact", cond)
                     return True
             return False
+        if tsx:
+            return self.ts_resolve(key, t, m, name, r, argc, line, cond, args, raw)
         # --- receiver type ---
         fq, conf = None, "exact"
         if r[0] == "none":
@@ -693,14 +760,14 @@ class Graph:
                 m, t = n["m"], n["t"]
                 if m is None or t["test"] or n["kind"] != "fn":
                     continue
-                e = spring.entry_for(t, m, t["annots"])
+                e = spring.entry_for(t, m, t["annots"]) if t.get("lang") != "ts" else self.ts_entries.get(k)
                 if e and e[0] == "http":
                     self._routes.append((k, e[1]))
         for k, lab in self._routes:
             v, path = lab.split(" ", 1)
             if verb and v not in (verb, "ANY"):
                 continue
-            pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
+            pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*|:[A-Za-z_]\w*(?:\\\?)?", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
             if re.match(pat, url):
                 if best is None or len(path) > len(best[1]):
                     best = (k, path)
@@ -745,6 +812,15 @@ class Graph:
         for key, n in self.nodes.items():
             t, m = n["t"], n["m"]
             if m is None or n["kind"] != "fn" or t["test"]:
+                continue
+            if t.get("lang") == "ts":
+                e = self.ts_entries.get(key)
+                if e is None and not callers[key] and m["name"] != "<init>":
+                    e = node.callback_for(t, m, self.all_ext_supers(t["fqn"]))
+                if e:
+                    n["kind"] = "entry"
+                    n["label"] = e[1]
+                    self.entry[key] = e
                 continue
             e = spring.entry_for(t, m, t["annots"])
             if e is None and "Override" in n["tags"] and not callers[key] and not self.lookup_super_in_project(t, m) \

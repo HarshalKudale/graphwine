@@ -120,6 +120,10 @@ class G:
         pk = [c for c in cs if c["pkg"] == ref or c["pkg"].endswith("." + ref)]
         if pk:
             return "pkg", pk
+        d = ref.replace("\\", "/").strip("./")
+        pk = [c for c in cs if c["file"].startswith(d + "/") or ("/" + d + "/") in c["file"]]
+        if pk:
+            return "pkg", pk
         return None, []
 
     def in_scope(self, scope):
@@ -310,8 +314,10 @@ def cmd_ls(args):
     if kind == "many" and not args.all and len(cs) > 1:
         fail(f"'{args.target}' matches {len(cs)} classes:\n" + "\n".join(f"  {c['fqn']}  {g.path(c['file'])}" for c in cs[:15]))
     if kind == "pkg":
-        lines = [f"package {cs[0]['pkg']}: {len(cs)} types"]
-        for c in sorted(cs, key=lambda c: c["name"]):
+        cs = [c for c in cs if not (c["kind"] == "module" and not c["nfn"])]
+        same = len({c["pkg"] for c in cs}) == 1
+        lines = [f"package {cs[0]['pkg']}: {len(cs)} types" if same else f"{args.target}: {len(cs)} types in {len({c['file'] for c in cs})} files"]
+        for c in sorted(cs, key=lambda c: (c["file"], c["line"]) if not same else c["name"]):
             lines.append(f"  {c['kind']} {c['name']} {c['id']}  {g.path(c['file'], c['line'])}  {c['nfn']} fns")
         emit(args, cs, "\n".join(lines))
         return
@@ -433,7 +439,9 @@ def rg_check(g, i):
     roots = [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
     pat = rf"\bnew\s+{name}\s*[(<]" if v["sub"] == "ctor" else rf"(\.|^|[^\w.]){name}\s*\(|::{name}\b"
     try:
-        out = subprocess.run(["rg", "-n", "--no-heading", "-g", "*.java", "-e", pat] + roots,
+        from .look import CODE_GLOBS
+        gl = [x for c in CODE_GLOBS for x in ("-g", c)] + ["-g", "!node_modules", "-g", "!dist", "-g", "!*.d.ts"]
+        out = subprocess.run(["rg", "-n", "--no-heading"] + gl + ["-e", pat] + roots,
                              capture_output=True, text=True, timeout=10).stdout
     except Exception:
         return None
@@ -452,7 +460,8 @@ def rg_check(g, i):
         sites = {(r[0], r[1]) for r in g.con.execute("select file, line from sites where name=?", (name,))}
     except sqlite3.OperationalError:
         sites = set()
-    decl = re.compile(rf"^\s*(@\w+(\([^)]*\))?\s+)*([\w.<>\[\],?]+\s+)+{name}\s*\([^)]*\)?\s*(throws\s+[\w., ]+)?\s*[;{{]?\s*$")
+    decl = re.compile(rf"^\s*(@\w+(\([^)]*\))?\s+)*([\w.<>\[\],?]+\s+)+{name}\s*\([^)]*\)?\s*(throws\s+[\w., ]+)?\s*[;{{]?\s*$"
+                      rf"|^\s*((export|default|public|private|protected|static|async|readonly|abstract|override|function|get|set)\s+)*\*?\s*{name}\s*(<[^>]*>)?\s*\(")
     extra = []
     for ln in out.splitlines():
         m = re.match(r"(.+?):(\d+):(.*)", ln)
@@ -559,7 +568,9 @@ def cmd_path(args):
 
 
 REDIS_WRITE = re.compile(r"^(set|setIfAbsent|setIfPresent|getAndSet|delete|unlink|expire\w*|persist|rename\w*|increment|decrement|"
-                         r"put\w*|add|remove|leftPush\w*|rightPush\w*|leftPop|rightPop|pop|trim|move|convertAndSend)$")
+                         r"put\w*|add|remove|leftPush\w*|rightPush\w*|leftPop|rightPop|pop|trim|move|convertAndSend|"
+                         r"del|mdel|clear|reset|mset|hset|hSet|hmset|hdel|hDel|incr\w*|decr\w*|setex|setEx|setnx|setNX|lpush|lPush|"
+                         r"rpush|rPush|lpop|rpop|sadd|sAdd|srem|zadd|zAdd|zrem|flush\w*|publish|getdel|getDel|getex|pexpire|wrap|store)$")
 
 
 def ext_verb(v):
@@ -677,7 +688,7 @@ def cmd_changed(args):
     g = load(args)
     rng = args.range or "HEAD"
     try:
-        diff = subprocess.run(["git", "-C", g.root, "diff", "-U0", rng, "--", "*.java"], capture_output=True, text=True).stdout
+        diff = subprocess.run(["git", "-C", g.root, "diff", "-U0", rng, "--"] + __import__("graphwine.look", fromlist=["x"]).CODE_GLOBS, capture_output=True, text=True).stdout
         top = subprocess.run(["git", "-C", g.root, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     except FileNotFoundError:
         fail("git not found")
@@ -727,9 +738,15 @@ def cmd_entries(args):
     emit(args, es, "\n".join(f"{e['label']:<{w}}  {g.n[e['id']]['name']} {e['id']}  reaches {e['reach'] - 1}" for e in es) or "no entry points")
 
 
+def look_ts_exts():
+    from .look import CODE_EXTS
+    return CODE_EXTS[2:]
+
+
 def cmd_loose(args):
     g = load(args)
-    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",)]
+    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",)
+          and not (v["sub"] == "ctor" and v["file"].endswith(look_ts_exts()))]  # TS constructors: DI or `new` the graph sees
     ls.sort(key=lambda v: (v["file"], v["line"]))
     shown, more = cap(ls, args, 30)
     emit(args, shown, f"{len(ls)} fns no entry point reaches (dead, framework-called, or called through a library):\n" +
@@ -784,7 +801,7 @@ def cmd_grep(args):
     from . import look
     g = load(args)
     pat = " ".join(args.pattern)
-    globs = ["*.java", "*.kt"] if args.code else None
+    globs = look.CODE_GLOBS if args.code else None
     hits = look.rg(g, pat, globs, fixed=args.F, icase=args.i, word=args.w)
     if args.inn:
         sc = g.in_scope(args.inn)
@@ -807,10 +824,10 @@ def cmd_uses(args):
         cls, mem = x.rsplit(".", 1)
         return uses_member(args, g, cls.split(".")[-1], mem)
     if CONST.match(x):
-        hits = look.rg(g, rf"\b{x}\b", ["*.java", "*.kt"])
+        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + [".env*", "*.yml", "*.yaml", "*.json"])
         return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
     if x[:1].isupper():
-        hits = look.rg(g, rf"\b{re.escape(x)}\b", ["*.java", "*.kt", "*.xml"])
+        hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
         own = {c["file"] for c in g.c.values() if c["name"] == x}
         hits = [h for h in hits if not h[2].lstrip().startswith(("import ", "package ")) and h[0] not in own]
         ps = sum(1 for v in g.n.values() if any(re.search(rf"\b{x}\b", p[0]) for p in v["params"]) and v["sub"] != "acc")
@@ -820,7 +837,7 @@ def cmd_uses(args):
     owners = [c for c in g.c.values() if x in json.loads(c["fields"] or "{}")]
     if len(owners) == 1:
         return uses_member(args, g, owners[0]["name"], x)
-    hits = look.rg(g, rf"\b{re.escape(x)}\b", ["*.java", "*.kt", "*.xml"])
+    hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
     _say(args, g, f"{x}: {len(hits)} text uses" + (f" (a field in {len(owners)} classes: pass Class.{x})" if owners else ""), hits)
 
 
@@ -831,7 +848,8 @@ def uses_member(args, g, cls, mem):
     hits = []
     seen = set()
     word = re.compile(rf"\b{re.escape(mem)}\b")
-    decl = re.compile(rf"^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|final|volatile|transient)\s+)*[\w.<>\[\], ?]+\s+{re.escape(mem)}\s*(=|;)")
+    decl = re.compile(rf"^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|final|volatile|transient)\s+)*[\w.<>\[\], ?]+\s+{re.escape(mem)}\s*(=|;)"
+                      rf"|^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|readonly|declare|override|abstract)\s+)*{re.escape(mem)}[?!]?\s*[:;]")
     for f in files:
         for n, t in enumerate(_filetext(g, f), 1):
             if word.search(t) and not decl.match(t) and not t.lstrip().startswith(("*", "//", "/*")):
@@ -839,10 +857,19 @@ def uses_member(args, g, cls, mem):
                 seen.add((f, n))
     # other classes: Cls.MEM, and accessor calls the graph resolved to this class
     if CONST.match(mem):
-        for h in look.rg(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", ["*.java", "*.kt"]):
+        for h in look.rg(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", look.CODE_GLOBS):
             if (h[0], h[1]) not in seen:
                 hits.append(h)
                 seen.add((h[0], h[1]))
+    from .look import CODE_EXTS
+    if any(f.endswith(CODE_EXTS[2:]) for f in files):  # TS/JS: obj.mem in files that name the class
+        names = {cls}
+        for f, ln, t in look.rg(g, rf"\.{re.escape(mem)}\b", look.CODE_GLOBS):
+            if (f, ln) in seen or f in files:
+                continue
+            if any(re.search(rf"\b{re.escape(n)}\b", "\n".join(_filetext(g, f))) for n in names):
+                hits.append((f, ln, t))
+                seen.add((f, ln))
     cap_ = mem[:1].upper() + mem[1:]
     acc = {f"get{cap_}", f"set{cap_}", f"is{cap_}"}
     crit = re.compile(rf"^and{re.escape(cap_)}(IsNull|IsNotNull|EqualTo|NotEqualTo|GreaterThan|GreaterThanOrEqualTo|LessThan|LessThanOrEqualTo|Like|NotLike|In|NotIn|Between|NotBetween)$")
@@ -914,7 +941,12 @@ def cmd_apis(args):
     rows = []
     for e in es:
         v = g.n[e["id"]]
-        ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
+        if v["file"].endswith((".java", ".kt")):
+            ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
+        else:  # Nest: the request parts only; Express handlers take (req, res)
+            nest = [p for p in v["params"] if set(p[2] if len(p) > 2 else []) & {"Body", "Param", "Query", "UploadedFile", "UploadedFiles"}]
+            ps = ", ".join(f"@{[d for d in p[2] if d in ('Body', 'Param', 'Query', 'UploadedFile', 'UploadedFiles')][0]} "
+                           + (f"{p[1]}: " if p[2][0] == "Param" or p[0] in ("string", "number", "boolean", "") else "") + (p[0] or "any") for p in nest)
         rows.append(f"{e['label']:<{w}}  {v['name']}({ps}) -> {v['ret'] or 'void'}  {e['id']}")
     other = len(g.ent) - len([e for e in g.ent.values() if e["kind"] == "http"])
     shown, more = cap(rows, args, 300)
@@ -941,7 +973,9 @@ def cmd_ext(args):
         grp = v["name"].split(".")[0] if v["sub"] == "db" else v["label"].split(" ", 2)[0] + (" " + v["label"].split(" ")[2] if v["sub"] == "http" and len(v["label"].split(" ")) > 2 else "")
         op = v["short"] if v["sub"] == "db" else (v["label"].split(" ", 1)[1] if " " in v["label"] else v["label"])
         if v["sub"] == "http":
-            grp, op = "HTTP", v["label"][5:]
+            url = v["label"].split(" ", 2)[-1] if v["label"].count(" ") >= 2 else ""
+            hm = re.match(r"(https?://[^/{?]+|\{(?:[^{}]|\{[^{}]*\})*\}|[^/]*\{[^}]*\})", url)
+            grp, op = (hm.group(1) if hm else "HTTP"), v["label"][5:]
         by[sub][grp].add(op)
         ents[(sub, grp)] |= set(v["entries"])
     lines = []
@@ -961,7 +995,7 @@ def cmd_ext(args):
 
 
 def cmd_stack(args):
-    """Map a pasted Java stack trace to graph functions and the entry points behind them."""
+    """Map a pasted Java or Node stack trace to graph functions and the entry points behind them."""
     g = load(args)
     if args.file and args.file != "-" and os.path.exists(args.file):
         text = open(args.file).read()
@@ -970,6 +1004,22 @@ def cmd_stack(args):
     else:
         text = sys.stdin.read()
     fr = re.compile(r"at\s+([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?)):(\d+)(?::\d+)?\)?")
+    allfiles = {v["file"] for v in g.n.values() if v["file"]}
+
+    def node_file(p):
+        p = p.replace("\\", "/")
+        best, bl = None, 0
+        for f in allfiles:
+            if p == f or p.endswith("/" + f):
+                return f
+            a, b = p.split("/"), f.split("/")
+            k = 0
+            while k < min(len(a), len(b)) and a[-1 - k] == b[-1 - k]:
+                k += 1
+            if k >= 2 and k > bl:
+                best, bl = f, k
+        return best
     byfqn = defaultdict(list)
     for i, c in g.c.items():
         byfqn[c["fqn"]].append(c)
@@ -979,6 +1029,38 @@ def cmd_stack(args):
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)
+        nm = None if m and m.group(3).endswith((".java", ".kt")) else nfr.search(s)
+        if nm:
+            m = None
+        if not m and nm:
+            f = node_file(nm.group(2))
+            ln = int(nm.group(3))
+            kind, i = loc.at(f, ln) if f else (None, None)
+            node = i if kind == "fn" else None
+            if node is None:
+                skipped += 1
+                continue
+            if skipped:
+                lines.append(f"    ... {skipped} library frames")
+                skipped = 0
+            v = g.n[node]
+            txt = _filetext(g, v["file"])
+            code = txt[ln - 1].strip() if 0 < ln <= len(txt) else ""
+            if not frames:
+                lo = max(v["line"], ln - 6)
+                ctx = [t.strip() for t in txt[lo - 1:ln - 1] if t.strip() and not t.strip().startswith(("//", "*", "/*", "@"))]
+                lines.append(f"    {v['name']}  {g.path(v['file'], ln, short=True)}")
+                for t in ctx[-5:]:
+                    lines.append(f"        | {t[:150]}")
+                lines.append(f"        > {code[:170]}")
+                for e in g.out[node]:
+                    d = g.n[e["dst"]]
+                    if lo <= (e["line"] or 0) <= ln and d["file"] and e["kind"] != "dispatch":
+                        lines.append(f"        {d['short']} :{e['line']} = {d['sig'][:160]}")
+            else:
+                lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
+            frames.append((node, ln))
+            continue
         if not m:
             if s and not s.startswith("..."):
                 if skipped:
@@ -1044,10 +1126,10 @@ def cmd_stack(args):
             v = g.n[node]
             txt = _filetext(g, v["file"])
             for k in range(max(ln, v["line"]), min(v["end"], len(txt)) + 1):
-                mc = re.search(r"catch\s*\(\s*([\w.| ]+?)\s+\w+\s*\)", txt[k - 1])
+                mc = re.search(r"catch\s*\(\s*([\w.| ]+?)\s+\w+\s*\)|\bcatch\s*(\(\s*\w+(?:\s*:\s*\w+)?\s*\))?\s*\{|\.catch\((\s*)", txt[k - 1])
                 if mc:
                     body = " ".join(t.strip() for t in txt[k:k + 3])
-                    caught.append(f"{v['name']} catches {mc.group(1)} at :{k}: {body[:140]}")
+                    caught.append(f"{v['name']} catches {mc.group(1) or 'errors'} at :{k}: {body[:140]}")
                     break
         if caught:
             lines.append("on the way out (" + (exc or "exception") + " may be one of these): ")

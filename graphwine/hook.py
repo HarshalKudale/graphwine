@@ -68,6 +68,6 @@ def hook_run(kind):
             _say("PostToolUse", f"graphwine: `gw callers {n}` gives typed callers plus entry points; `gw find {n}` gives signatures.")
     elif tool == "Read":
         fp = ti.get("file_path", "")
-        root = find_root(os.path.dirname(fp)) if fp.endswith(".java") else None
+        root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")) else None
         if root and not ti.get("offset"):
             _say("PostToolUse", f"graphwine: `gw ls {os.path.basename(fp)}` lists this file's functions with callers; `gw src <fn>` prints one function.")

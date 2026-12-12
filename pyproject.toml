@@ -7,7 +7,7 @@ name = "graphwine"
 version = "0.1.0"
 description = "A 2D function map of one service, built as code memory for coding agents"
 requires-python = ">=3.9"
-dependencies = ["tree-sitter>=0.22", "tree-sitter-java>=0.21"]
+dependencies = ["tree-sitter>=0.22", "tree-sitter-java>=0.21", "tree-sitter-typescript>=0.23"]
 
 [project.scripts]
 gw = "graphwine.cli:main"

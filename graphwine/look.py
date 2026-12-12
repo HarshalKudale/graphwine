@@ -5,7 +5,9 @@ import re
 import subprocess
 from collections import defaultdict
 
-SRC_GLOBS = ["*.java", "*.kt", "*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json"]
+CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+CODE_GLOBS = ["*" + e for e in CODE_EXTS]
+SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql", ".env*"]
 
 
 def roots(g):
@@ -13,7 +15,8 @@ def roots(g):
 
 
 def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
-    cmd = ["rg", "-n", "--no-heading", "--max-columns", "300", "-g", "!.graphwine", "-g", "!target"]
+    cmd = ["rg", "-n", "--no-heading", "--max-columns", "300", "-g", "!.graphwine", "-g", "!target", "-g", "!node_modules", "-g", "!dist",
+           "-g", "!*.min.js", "-g", "!*.d.ts", "-g", "!package-lock.json", "-g", "!coverage", "--hidden", "-g", "!.git"]
     for gl in globs or SRC_GLOBS:
         cmd += ["-g", gl]
     if fixed:
@@ -88,7 +91,7 @@ def group(g, hits, all_=False, per=2, max_fns=20, skip=None):
     for rel, ln, txt in hits:
         if skip and skip(rel, ln, txt):
             continue
-        kind, i = loc.at(rel, ln) if rel.endswith((".java", ".kt")) else (None, None)
+        kind, i = loc.at(rel, ln) if rel.endswith(CODE_EXTS) else (None, None)
         (fns if kind == "fn" else cls if kind == "cls" else files)[i if kind else rel].append((ln, txt.strip()))
     lines = []
     order = sorted(fns, key=lambda i: (g.n[i]["kind"] == "test", g.n[i]["file"], g.n[i]["line"]))

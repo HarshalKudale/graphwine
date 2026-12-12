@@ -83,6 +83,13 @@ def is_repo_iface(t, ext_supers):
 
 
 def db_verb(name):
+    name = name.lstrip("$")
+    if re.search(r"And(Update|Delete|Remove|Replace)$", name) or re.match(r"^(destroy|bulk|increment|decrement|truncate|restore|"
+                                                                            r"replace|executeRaw|softDelete|softRemove|del$|set$|values$)", name):
+        return "writes"
+    if re.match(r"^(aggregate|groupBy|distinct|queryRaw|first$|pluck|where$|countDocuments|estimated|exist|sum$|average|"
+                r"minimum|maximum|max$|min$|select)", name):
+        return "reads"
     if READ.match(name):
         return "reads"
     if WRITE.match(name):
