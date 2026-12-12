@@ -14,3 +14,4 @@ Q11. Production logged the stack trace in q11-stack-trace.txt. Which request was
 Q12. How many HTTP API routes does the API have? For PUT /api/v1/accounts/:id, which body type does it take and which of its fields are required or optional?
 Q13. The logs show "No exchange rate has been found for EURCHF at 2024-03-01. Please complement market data for USDEUR and USDCHF." Where is this produced, under what condition, is it thrown, and which callers lead to it?
 Q14. Which external services does the API call over HTTP (host and calling class)? For CoinGecko, which methods call it and on which paths?
+Q15. Which functions in the API are recursive (call themselves, directly or through other functions)? For each, what stops the recursion, roughly how costly is it, and is any of them risky?
