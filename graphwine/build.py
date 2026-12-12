@@ -11,11 +11,11 @@ import sqlite3
 import time
 from collections import defaultdict, deque
 
-from . import java, node, spring, ts
+from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "22"  # extractor output version; a change re-parses every file
+XV = "24"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -89,7 +89,8 @@ def connect(root):
     con = sqlite3.connect(db_path(root))
     con.executescript(SCHEMA)
     for alt in ("alter table edges add column via text", "alter table sites add column tgt text",
-                "alter table edges add column req text", "alter table edges add column off text"):
+                "alter table edges add column req text", "alter table edges add column off text",
+                "alter table edges add column lines text"):
         try:
             con.execute(alt)
         except sqlite3.OperationalError:
@@ -499,8 +500,11 @@ class Graph(TSMixin):
         if e:
             e["n"] += 1
             e["cond"] = min(e["cond"], cond)
+            if line and line not in e.setdefault("lines", [e["line"]] if e["line"] else []):
+                e["lines"].append(line)
         else:
-            self.edges[k] = {"src": src, "dst": dst, "kind": kind, "line": line, "conf": conf, "cond": cond, "n": 1}
+            self.edges[k] = {"src": src, "dst": dst, "kind": kind, "line": line, "conf": conf, "cond": cond, "n": 1,
+                             "lines": [line] if line else []}
         if via:
             self.edges[k]["via"] = via
 
@@ -1009,6 +1013,19 @@ class Graph(TSMixin):
             if r is None:
                 r = _rc[p] = os.path.relpath(p, self.root)
             return r
+        _src = {}
+        def read(path):
+            if path not in _src:
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        _src[path] = fh.read().split("\n")
+                except OSError:
+                    _src[path] = []
+            return _src[path]
+        recs = recur.analyze(self.nodes, edges, read)
+        for r in recs.values():
+            if "cycle" in r:
+                r["cycle"] = [ids.get(x, x) for x in r["cycle"]]
         cids = {}
         owners = {n["owner"] for n in self.nodes.values()}
         for fqn, t in self.types.items():
@@ -1038,7 +1055,7 @@ class Graph(TSMixin):
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), "inherited": n.get("inherited", []),
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), **({"rec": recs[k]} if k in recs else {}), "inherited": n.get("inherited", []),
                                      "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",
@@ -1047,9 +1064,10 @@ class Graph(TSMixin):
             except sqlite3.OperationalError:
                 pass
         for e in edges:
-            con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via,req,off) values(?,?,?,?,?,?,?,?,?,?)",
+            con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via,req,off,lines) values(?,?,?,?,?,?,?,?,?,?,?)",
                         (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"],
-                         ids.get(e.get("via"), ""), ",".join(sorted(e.get("req", ()))), ",".join(sorted(e.get("off", ())))))
+                         ids.get(e.get("via"), ""), ",".join(sorted(e.get("req", ()))), ",".join(sorted(e.get("off", ()))),
+                         ",".join(str(x) for x in sorted(set(e.get("lines") or ([e["line"]] if e["line"] else []))))))
         con.executemany("insert into sites(file, line, name, tgt) values(?,?,?,?)",
                         [(rel(f), ln, nm, ids.get(tk, tk)) for f, ln, nm, tk in self.sites])
         rcount = Counter(e for x in reach for e in reach[x])
@@ -1113,7 +1131,7 @@ class Graph(TSMixin):
             if e["kind"] in ("http", "queue"):
                 parts.append("calls " + self.nodes[e["dst"]]["label"])
         if not db and not n["doc"]:
-            calls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] in ("call", "async") and self.nodes[e["dst"]]["kind"] != "ext"]
+            calls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] in ("call", "async") and e["dst"] != k and self.nodes[e["dst"]]["kind"] != "ext"]
             if len(calls) == 1:
                 parts.append("delegates to " + calls[0])
             elif calls:
