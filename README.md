@@ -4,7 +4,9 @@ A 2D map of every function in a service, linked by call stacks, for agents and p
 graphwine walks every call chain from every entry point (HTTP routes, listeners, jobs, beans, main) and merges them into one graph, the "vine".
 Agents query it with short commands and get answers of a few hundred tokens with file and line, instead of grepping and opening whole files.
 
-Status: demo. Java and Spring Boot first (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS).
+Status: demo. Languages:
+- Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS).
+- TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
 
 ## Install and index
 
@@ -41,5 +43,8 @@ Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface disp
 See `bench/README.md`. On macrozheng/mall, 13 questions with repeat runs, every tool answered correctly.
 graphwine used about half the tokens and half the tool calls of Graphify and of grep, and was best or level on every question.
 
-Known gaps: Java only; writes made by reflection are flagged, not resolved;
+See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
+and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
+
+Known gaps: Python is not supported yet; only one call edge is kept per caller and callee, so a second call site to the same function is not listed; writes made by reflection are flagged, not resolved;
 the rg cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.
