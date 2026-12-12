@@ -1,0 +1,845 @@
+"""Index a service: parse changed files, resolve calls, find entry points, merge per-entry maps
+into one vine, lay it out in 2D and save everything to .graphwine/graph.db."""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+from collections import defaultdict, deque
+
+from . import java, spring
+from .java import base_type, type_args
+
+SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn"}
+SCHEMA = """
+create table if not exists meta(k text primary key, v text);
+create table if not exists files(path text primary key, mtime real, size int, lib int, data text);
+create table if not exists nodes(id text primary key, key text unique, name text, short text, kind text, sub text,
+  sig text, ret text, params text, file text, line int, end int, owner text, pkg text, summary text, label text,
+  entries text, layer int, x real, y real, fan_in int, fan_out int, hash text, loc int, tags text);
+create table if not exists edges(src text, dst text, kind text, line int, conf text, cond int, n int);
+create table if not exists containers(id text primary key, kind text, name text, fqn text, file text, line int,
+  end int, parent text, annots text, ext text, impl text, fields text, pkg text, nfn int);
+create table if not exists entries(id text primary key, kind text, label text, reach int);
+create table if not exists tests(test text, fn text, depth int);
+create index if not exists e_src on edges(src);
+create index if not exists e_dst on edges(dst);
+create index if not exists n_owner on nodes(owner);
+create index if not exists n_file on nodes(file);
+create index if not exists t_fn on tests(fn);
+"""
+COMMON = {"get", "set", "map", "of", "apply", "accept", "equals", "hashCode", "toString", "size", "add", "put",
+          "build", "builder", "stream", "collect", "filter", "forEach", "isEmpty", "contains", "remove", "test",
+          "run", "call", "orElse", "orElseThrow", "value", "name", "values", "valueOf", "close", "info", "debug",
+          "warn", "error", "format", "append", "length", "subscribe", "then", "flatMap", "just", "block"}
+OPTIONALISH = {"Optional", "Mono", "Future", "CompletableFuture", "AtomicReference", "ResponseEntity", "Supplier"}
+COLLECTIONISH = {"List", "Set", "Collection", "Iterable", "ArrayList", "LinkedList", "HashSet", "Flux", "Stream", "Page", "Slice"}
+
+
+def short_id(key, taken):
+    h = hashlib.sha1(key.encode()).hexdigest()
+    n = int(h, 16)
+    alpha = "abcdefghjkmnpqrstuvwxyz23456789"
+    s = ""
+    while n and len(s) < 12:
+        s += alpha[n % len(alpha)]
+        n //= len(alpha)
+    for ln in range(4, 13):
+        cand = s[:ln]
+        if cand not in taken or taken[cand] == key:
+            taken[cand] = key
+            return cand
+    return s
+
+
+def db_path(root):
+    return os.path.join(root, ".graphwine", "graph.db")
+
+
+def connect(root):
+    os.makedirs(os.path.join(root, ".graphwine"), exist_ok=True)
+    con = sqlite3.connect(db_path(root))
+    con.executescript(SCHEMA)
+    try:
+        con.execute("create virtual table if not exists fts using fts5(id unindexed, name, sig, summary, file, label, tokenize='unicode61')")
+    except sqlite3.OperationalError:
+        pass
+    return con
+
+
+def discover(dirs):
+    out = {}
+    for d, lib in dirs:
+        for base, subdirs, files in os.walk(d):
+            subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS and not s.startswith(".")]
+            for f in files:
+                if f.endswith(".java"):
+                    p = os.path.join(base, f)
+                    st = os.stat(p)
+                    out[os.path.abspath(p)] = (st.st_mtime, st.st_size, lib)
+    return out
+
+
+def get_roots(con, root=None, libs=None):
+    row = con.execute("select v from meta where k='roots'").fetchone()
+    if root is not None:
+        roots = [[os.path.abspath(root), 0]] + [[os.path.abspath(l), 1] for l in (libs or [])]
+        con.execute("insert or replace into meta values('roots', ?)", (json.dumps(roots),))
+        return roots
+    return json.loads(row[0]) if row else []
+
+
+def ensure(root, libs=None, force=False, quiet=False):
+    """Bring the index up to date. Cheap when nothing changed: one stat per file."""
+    t0 = time.time()
+    con = connect(root)
+    roots = get_roots(con, root if (libs is not None or not con.execute("select v from meta where k='roots'").fetchone()) else None, libs)
+    on_disk = discover(roots)
+    known = {r[0]: (r[1], r[2]) for r in con.execute("select path, mtime, size from files")}
+    changed = [p for p, (m, s, _) in on_disk.items() if force or known.get(p) != (m, s)]
+    gone = [p for p in known if p not in on_disk]
+    if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
+        return con, 0
+    for p in gone:
+        con.execute("delete from files where path=?", (p,))
+    for p in changed:
+        m, s, lib = on_disk[p]
+        with open(p, "rb") as fh:
+            data = java.extract(p, fh.read())
+        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, json.dumps(data)))
+    files = [(r[0], r[1], json.loads(r[2])) for r in con.execute("select path, lib, data from files")]
+    Graph(files, os.path.abspath(root)).save(con)
+    con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))
+    con.execute("insert or replace into meta values('build_ms', ?)", (str(int((time.time() - t0) * 1000)),))
+    con.commit()
+    return con, len(changed) + len(gone)
+
+
+class Graph:
+    def __init__(self, files, root):
+        self.root = root
+        self.types = {}          # fqn -> type dict (+ file ctx)
+        self.simple = defaultdict(list)
+        self.by_pkg = defaultdict(set)
+        for path, lib, f in files:
+            is_test = "/src/test/" in path.replace("\\", "/")
+            for t in f["types"]:
+                fqn = (f["package"] + "." if f["package"] else "") + t["name"]
+                t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
+                         static_imports=f["static_imports"], lib=lib, test=is_test)
+                self.types[fqn] = t
+                self.simple[t["name"].split(".")[-1]].append(fqn)
+                self.by_pkg[f["package"]].add(fqn)
+        self.nodes = {}           # key -> node dict
+        self.edges = {}           # (src,dst,kind) -> edge
+        self.ext_supers = {}      # fqn -> external super names
+        self.resolve_supers()
+        self.make_nodes()
+        self.resolve_calls()
+        self.add_dispatch()
+        self.find_entries()
+
+    # ---------- types ----------
+    def resolve_type(self, name, ctx):
+        if not name:
+            return None
+        raw = re.sub(r"<.*>", "", name).replace("[]", "").replace("...", "").strip().split()[-1]
+        if raw in self.types:
+            return raw
+        parts = raw.split(".")
+        head, rest = parts[0], parts[1:]
+        cand = None
+        if ctx is not None:
+            # nested classes of this class and its enclosing classes
+            enc = ctx["fqn"]
+            while enc:
+                c = enc + "." + head
+                if c in self.types:
+                    cand = c
+                    break
+                enc = enc.rpartition(".")[0] if "." in enc[len(ctx["pkg"]) + 1:] else ""
+            if cand is None:
+                for imp in ctx["imports"]:
+                    if imp.endswith("." + head) and imp in self.types:
+                        cand = imp
+                        break
+                    if imp.endswith(".*") and imp[:-2] + "." + head in self.types:
+                        cand = imp[:-2] + "." + head
+                        break
+            if cand is None:
+                c = (ctx["pkg"] + "." if ctx["pkg"] else "") + head
+                if c in self.types:
+                    cand = c
+            if cand is None:
+                for s in self.supers(ctx["fqn"]):
+                    if s + "." + head in self.types:
+                        cand = s + "." + head
+                        break
+        if cand is None and len(self.simple.get(head, [])) == 1 and not any(i.endswith("." + head) for i in (ctx or {}).get("imports", [])):
+            cand = self.simple[head][0]
+        if cand is None:
+            return None
+        for r in rest:
+            if cand + "." + r in self.types:
+                cand = cand + "." + r
+        return cand
+
+    def resolve_supers(self):
+        self.sup = {}
+        self.subs = defaultdict(set)
+        for fqn, t in self.types.items():
+            res, ext = [], []
+            for s in t["extends"] + t["implements"]:
+                r = self.resolve_type(s, t)
+                if r:
+                    res.append(r)
+                else:
+                    ext.append(base_type(s))
+            self.sup[fqn] = res
+            self.ext_supers[fqn] = ext
+            for r in res:
+                self.subs[r].add(fqn)
+
+    def supers(self, fqn):
+        seen, q, out = {fqn}, deque(self.sup.get(fqn, [])), []
+        while q:
+            s = q.popleft()
+            if s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+            q.extend(self.sup.get(s, []))
+        return out
+
+    def all_subs(self, fqn):
+        seen, q = set(), deque(self.subs.get(fqn, []))
+        while q:
+            s = q.popleft()
+            if s not in seen:
+                seen.add(s)
+                q.extend(self.subs.get(s, []))
+        return seen
+
+    def all_ext_supers(self, fqn):
+        out = set(self.ext_supers.get(fqn, []))
+        for s in self.supers(fqn):
+            out |= set(self.ext_supers.get(s, []))
+        return out
+
+    # ---------- nodes ----------
+    def mkey(self, t, m):
+        return f"{t['fqn']}#{m['name']}({','.join(base_type(p[0]) for p in m['params'])})"
+
+    def make_nodes(self):
+        self.methods = defaultdict(list)   # fqn -> [(m, key)]
+        self.repo = {}
+        for fqn, t in self.types.items():
+            ext = self.all_ext_supers(fqn)
+            self.repo[fqn] = spring.is_repo_iface(t, ext)
+            feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
+            for m in t["methods"]:
+                key = self.mkey(t, m)
+                self.methods[fqn].append((m, key))
+                cls = t["name"]
+                sub = "ctor" if m["name"] == "<init>" else ("acc" if m["acc"] else ("abstract" if m["abstract"] else ""))
+                kind = "fn"
+                label = ""
+                if t["test"]:
+                    if not any(a[0] in spring.TEST_ANNOTS for a in m["annots"]):
+                        continue
+                    kind = "test"
+                elif self.repo[fqn]:
+                    kind, sub = "ext", "db"
+                    label = f"DB {cls}.{m['name']}"
+                elif feign is not None:
+                    an = {a[0]: a[1] for a in m["annots"]}
+                    for a, verb in spring.MAPPINGS.items():
+                        if a in an:
+                            p = spring.first(an[a].get("value") or an[a].get("path"))
+                            host = spring.first(feign.get("name") or feign.get("value") or feign.get("url"))
+                            kind, sub, label = "ext", "http", f"HTTP {verb or 'ANY'} {host}{p}"
+                if kind == "fn" and t["kind"] == "interface" and not m["abstract"]:
+                    sub = "default"
+                params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
+                shown = cls.split(".")[-1] if m["name"] == "<init>" else m["name"]
+                sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
+                self.nodes[key] = {
+                    "key": key, "name": f"{cls}.{shown}" if m["name"] != "<init>" else f"{cls}.<init>",
+                    "short": shown, "kind": kind, "sub": sub, "sig": sig, "ret": m["ret"],
+                    "params": m["params"], "file": t["file"], "line": m["line"], "end": m["end"], "owner": fqn,
+                    "pkg": t["pkg"], "doc": m["doc"], "label": label, "hash": m["hash"], "loc": m["loc"],
+                    "throws": m["throws"], "lib": t["lib"], "m": m, "t": t, "facts": [],
+                    "tags": [a[0] for a in m["annots"]],
+                }
+
+    def ext_node(self, key, sub, label, owner="", short=None):
+        if key not in self.nodes:
+            self.nodes[key] = {"key": key, "name": label.split(" ", 1)[-1] if sub == "db" else label, "short": short or label,
+                               "kind": "ext", "sub": sub, "sig": label, "ret": "", "params": [], "file": "", "line": 0,
+                               "end": 0, "owner": owner, "pkg": "", "doc": "", "label": label, "hash": "", "loc": 0,
+                               "throws": [], "lib": 0, "m": None, "t": None, "facts": [], "tags": []}
+        return key
+
+    # ---------- typing ----------
+    def field_type(self, fqn, name):
+        for c in [fqn] + self.supers(fqn):
+            t = self.types.get(c)
+            if t and name in t["fields"]:
+                return t["fields"][name], t
+        # enclosing classes
+        while "." in fqn:
+            fqn = fqn.rpartition(".")[0]
+            t = self.types.get(fqn)
+            if t and name in t["fields"]:
+                return t["fields"][name], t
+        return None, None
+
+    def typeof(self, r, ctx, m, depth=0):
+        """Returns (type_string, ctx_type_for_resolving) or (None, None)."""
+        if depth > 8:
+            return None, None
+        k = r[0]
+        if k == "this":
+            return ctx["fqn"], None
+        if k == "super":
+            s = self.sup.get(ctx["fqn"])
+            return (s[0], None) if s else (ctx["extends"][0] if ctx["extends"] else None, ctx)
+        if k in ("new", "cast"):
+            return r[1], ctx
+        if k == "lit":
+            return "String", None
+        if k == "name":
+            x = r[1]
+            loc = m["locals"].get(x)
+            if loc is not None:
+                if isinstance(loc, list):
+                    if loc[0] == "elem":
+                        tt, c2 = self.typeof(loc[1], ctx, m, depth + 1)
+                        if tt and base_type(tt) in COLLECTIONISH and type_args(tt):
+                            return type_args(tt)[0], c2
+                        if tt and tt.endswith("[]"):
+                            return tt[:-2], c2
+                        return None, None
+                    return self.typeof(loc, ctx, m, depth + 1)
+                return loc, ctx
+            for p in m["params"]:
+                if p[1] == x:
+                    return p[0], ctx
+            ft, owner = self.field_type(ctx["fqn"], x)
+            if ft:
+                return ft, owner
+            return None, None
+        if k == "field":
+            tt, c2 = self.typeof(r[1], ctx, m, depth + 1)
+            fq = self.resolve_type(tt, c2) if tt else None
+            if fq is None and r[1][0] == "name":
+                fq = self.resolve_type(r[1][1], ctx)  # Outer.CONST
+            if fq:
+                ft, owner = self.field_type(fq, r[2])
+                if ft:
+                    return ft, owner
+            return None, None
+        if k == "call":
+            if r[1][0] == "none":
+                hits = self.lookup(ctx["fqn"], r[2], r[3], up=True)
+            else:
+                tt, c2 = self.typeof(r[1], ctx, m, depth + 1)
+                if tt is None:
+                    return None, None
+                fq = self.resolve_type(tt, c2)
+                if fq is None and r[1][0] == "name" and m["locals"].get(r[1][1]) is None and not any(p[1] == r[1][1] for p in m["params"]):
+                    fq = self.resolve_type(r[1][1], ctx)
+                if fq is None:
+                    b = base_type(tt)
+                    ta = type_args(tt)
+                    if b in OPTIONALISH and ta and r[2] in ("get", "orElseThrow", "orElse", "orElseGet", "block", "join", "getBody"):
+                        return ta[0], c2
+                    if b in COLLECTIONISH and ta and r[2] in ("get", "getFirst", "getLast", "next", "iterator", "getContent"):
+                        return (ta[0] if r[2] != "getContent" else f"List<{ta[0]}>"), c2
+                    if b == "Optional" and r[2] in ("map", "filter", "flatMap"):
+                        return None, None
+                    if r[2] in ("build",) and b.endswith("Builder"):
+                        return b[:-len("Builder")].rstrip("."), c2
+                    return None, None
+                hits = self.lookup(fq, r[2], r[3], up=True)
+            if hits:
+                hm, hk = hits[0]
+                owner = self.nodes.get(hk, {}).get("t") or ctx
+                return hm["ret"] or None, owner
+            return None, None
+        return None, None
+
+    def lookup(self, fqn, name, argc, up=True):
+        chain = [fqn] + (self.supers(fqn) if up else [])
+        best = []
+        for c in chain:
+            ms = [(m, k) for m, k in self.methods.get(c, []) if m["name"] == name]
+            if not ms:
+                continue
+            exact = [x for x in ms if argc < 0 or len(x[0]["params"]) == argc or
+                     (x[0]["params"] and x[0]["params"][-1][0].endswith("...") and argc >= len(x[0]["params"]) - 1)]
+            best = exact or ([] if name == "<init>" else ms)
+            break
+        return best
+
+    # ---------- calls ----------
+    def add_edge(self, src, dst, kind, line, conf, cond):
+        k = (src, dst, kind)
+        e = self.edges.get(k)
+        if e:
+            e["n"] += 1
+            e["cond"] = min(e["cond"], cond)
+        else:
+            self.edges[k] = {"src": src, "dst": dst, "kind": kind, "line": line, "conf": conf, "cond": cond, "n": 1}
+
+    def const_value(self, name, ctx):
+        for c in [ctx["fqn"]] + self.supers(ctx["fqn"]):
+            t = self.types.get(c)
+            if t and name in t["consts"]:
+                return t["consts"][name]
+        for si in ctx["static_imports"]:
+            cls, _, nm = si.rpartition(".")
+            if nm == name and cls in self.types:
+                return self.types[cls]["consts"].get(name)
+        return None
+
+    def arg_text(self, a0, ctx):
+        if a0 is None:
+            return "?"
+        if a0[0] == "str":
+            return a0[1]
+        v = self.const_value(a0[1], ctx)
+        return v if v is not None else "{" + a0[1] + "}"
+
+    def chain_names(self, r):
+        out = []
+        while r and r[0] == "call":
+            out.append(r[2])
+            r = r[1]
+        return out, r
+
+    def resolve_calls(self):
+        self.unresolved = 0
+        self.resolved = 0
+        names = defaultdict(list)
+        for key, n in self.nodes.items():
+            if n["m"] is not None and n["kind"] in ("fn",) and n["sub"] not in ("acc", "ctor"):
+                names[(n["m"]["name"], len(n["params"]))].append(key)
+        for key, n in list(self.nodes.items()):
+            m, t = n["m"], n["t"]
+            if m is None or n["kind"] == "ext":
+                continue
+            for name, r, argc, line, cond, a0 in m["calls"]:
+                done = self.resolve_one(key, t, m, name, r, argc, line, cond, a0, names)
+                if done:
+                    self.resolved += 1
+                else:
+                    self.unresolved += 1
+
+    def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names):
+        # --- externals that hang off library types (not from test code: test clients are not dependencies) ---
+        is_test = self.nodes[key]["kind"] == "test"
+        if name == "uri" and r[0] == "call" and not is_test:
+            chain, base = self.chain_names(r)
+            verb = next((spring.HTTP_VERBS[c] for c in chain if c in spring.HTTP_VERBS), None)
+            if verb or "method" in chain:
+                url = self.arg_text(a0, t)
+                k = self.ext_node(f"http:{verb or 'HTTP'}:{url}", "http", f"HTTP {verb or 'ANY'} {url}")
+                self.add_edge(key, k, "http", line, "exact", cond)
+                return True
+        if r[0] in ("name", "field", "call") and not is_test:
+            tt, c2 = self.typeof(r, t, m)
+            b = base_type(tt) if tt else ""
+            if not b and r[0] == "name":
+                b = {"restTemplate": "RestTemplate", "kafkaTemplate": "KafkaTemplate", "rabbitTemplate": "RabbitTemplate",
+                     "jmsTemplate": "JmsTemplate", "streamBridge": "StreamBridge"}.get(r[1], "")
+            if b == "RestTemplate" and name in spring.REST_TEMPLATE:
+                url = self.arg_text(a0, t)
+                verb = spring.REST_TEMPLATE[name]
+                k = self.ext_node(f"http:{verb}:{url}", "http", f"HTTP {verb} {url}")
+                self.add_edge(key, k, "http", line, "exact", cond)
+                return True
+            if b in spring.QUEUE_SENDERS and name in spring.QUEUE_SENDERS[b][1]:
+                kind = spring.QUEUE_SENDERS[b][0]
+                if kind == "event":
+                    dest = "event"
+                    k = self.ext_node(f"queue:event:{key}", "queue", "EVENT publish")
+                else:
+                    dest = self.arg_text(a0, t)
+                    k = self.ext_node(f"queue:{kind}:{dest}", "queue", f"{kind.upper()} {dest}")
+                self.add_edge(key, k, "queue", line, "exact", cond)
+                return True
+            if b == "ChatClient" or (r[0] == "call" and any(c == "prompt" for c in self.chain_names(r)[0]) and name in ("call", "stream", "content")):
+                if name in ("call", "stream"):
+                    k = self.ext_node("llm:ChatClient", "llm", "LLM ChatClient")
+                    self.add_edge(key, k, "http", line, "likely", cond)
+                    return True
+        # --- web tests: mockMvc.perform(get("/owners/2")) or client.get().uri("/owners/2") reach the handler ---
+        if is_test and a0 and a0[0] == "str" and a0[1].startswith("/") and name in ("get", "post", "put", "delete", "patch", "uri", "request"):
+            verb = name.upper() if name in spring.HTTP_VERBS else None
+            if name == "uri":
+                chain, _ = self.chain_names(r)
+                verb = next((spring.HTTP_VERBS[c] for c in chain if c in spring.HTTP_VERBS), None)
+            hit = self.match_route(verb, a0[1])
+            if hit:
+                self.add_edge(key, hit, "call", line, "likely", cond)
+                return True
+        # --- constructors ---
+        if name == "<init>":
+            if r[0] == "new":
+                fq = self.resolve_type(r[1], t)
+            elif r[0] == "this":
+                fq = t["fqn"]
+            else:
+                s = self.sup.get(t["fqn"])
+                fq = s[0] if s else None
+            if fq:
+                hits = [x for x in self.lookup(fq, "<init>", argc, up=False)]
+                if hits:
+                    self.add_edge(key, hits[0][1], "call", line, "exact", cond)
+                    return True
+            return False
+        # --- receiver type ---
+        fq, conf = None, "exact"
+        if r[0] == "none":
+            hits = self.lookup(t["fqn"], name, argc)
+            enc = t["fqn"]
+            while not hits and "." in enc[len(t["pkg"]) + 1:]:
+                enc = enc.rpartition(".")[0]
+                hits = self.lookup(enc, name, argc)
+            if not hits:
+                for si in t["static_imports"]:
+                    cls, _, nm = si.rpartition(".")
+                    if (nm == name or nm == "*") and cls in self.types:
+                        hits = self.lookup(cls, name, argc)
+                        if hits:
+                            break
+            if hits:
+                return self.link(key, hits, line, conf, cond)
+            return False
+        tt, c2 = self.typeof(r, t, m)
+        if tt:
+            fq = self.resolve_type(tt, c2)
+        if fq is None and r[0] == "name" and r[1] not in m["locals"] and not any(p[1] == r[1] for p in m["params"]) \
+                and self.field_type(t["fqn"], r[1])[0] is None:
+            fq = self.resolve_type(r[1], t)  # static call: Foo.bar()
+        if fq is None and r[0] == "name" and "." in r[1]:
+            fq = self.resolve_type(r[1], t)
+        if fq:
+            hits = self.lookup(fq, name, argc)
+            if hits:
+                return self.link(key, hits, line, conf, cond)
+            if self.repo.get(fq):
+                ext = self.all_ext_supers(fq)
+                k = self.ext_node(f"{fq}#{name}", "db", f"DB {self.types[fq]['name']}.{name}", owner=fq, short=name)
+                self.nodes[k]["inherited"] = sorted(ext)
+                self.add_edge(key, k, "db", line, "exact", cond)
+                return True
+            return False
+        if tt is None and name not in COMMON:
+            c = names.get((name, argc), []) if argc >= 0 else [k for (nm, _), ks in names.items() if nm == name for k in ks]
+            c = [k for k in c if k != key]
+            if 1 <= len(c) <= 3:
+                for k in c:
+                    self.add_edge(key, k, "call", line, "likely" if len(c) == 1 else "ambiguous", cond)
+                return True
+        return False
+
+    def match_route(self, verb, url):
+        url = url.split("?")[0].rstrip("/") or "/"
+        best = None
+        if not hasattr(self, "_routes"):
+            self._routes = []
+            for k, n in self.nodes.items():
+                m, t = n["m"], n["t"]
+                if m is None or t["test"] or n["kind"] != "fn":
+                    continue
+                e = spring.entry_for(t, m, t["annots"])
+                if e and e[0] == "http":
+                    self._routes.append((k, e[1]))
+        for k, lab in self._routes:
+            v, path = lab.split(" ", 1)
+            if verb and v not in (verb, "ANY"):
+                continue
+            pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
+            if re.match(pat, url):
+                if best is None or len(path) > len(best[1]):
+                    best = (k, path)
+        return best[0] if best else None
+
+    def link(self, key, hits, line, conf, cond):
+        hm, hk = hits[0]
+        if len(hits) > 1:
+            conf = "likely"
+        tgt = self.nodes.get(hk)
+        if tgt is None:
+            return False  # test-only or skipped
+        if tgt["sub"] == "acc":
+            return True   # getters/setters: known, not drawn
+        kind = {"db": "db", "http": "http", "queue": "queue"}.get(tgt["sub"] if tgt["kind"] == "ext" else "", "call")
+        if "Async" in tgt["tags"]:
+            kind = "async"
+        self.add_edge(key, hk, kind, line, conf, cond)
+        return True
+
+    def add_dispatch(self):
+        for key, n in list(self.nodes.items()):
+            m, t = n["m"], n["t"]
+            if m is None or n["kind"] not in ("fn", "entry") or m["name"] == "<init>" or "static" in m["mods"]:
+                continue
+            for s in self.all_subs(t["fqn"]):
+                for sm, sk in self.methods.get(s, []):
+                    if sm["name"] == m["name"] and len(sm["params"]) == len(m["params"]) and sk in self.nodes \
+                            and self.nodes[sk]["kind"] in ("fn",):
+                        self.add_edge(key, sk, "dispatch", sm["line"], "exact" if n["sub"] == "abstract" else "likely", 0)
+
+    # ---------- entries, vine, layout ----------
+    def find_entries(self):
+        self.entry = {}
+        callers = defaultdict(set)
+        for (s, d, k), e in self.edges.items():
+            callers[d].add(s)
+        for key, n in self.nodes.items():
+            t, m = n["t"], n["m"]
+            if m is None or n["kind"] != "fn" or t["test"]:
+                continue
+            e = spring.entry_for(t, m, t["annots"])
+            if e is None and "Override" in n["tags"] and not callers[key] and not self.lookup_super_in_project(t, m):
+                ext = self.all_ext_supers(t["fqn"])
+                if ext:
+                    e = ("callback", f"CALLBACK {sorted(ext)[0]}.{m['name']}")
+            if e is None and m["name"] == "run" and {"CommandLineRunner", "ApplicationRunner"} & self.all_ext_supers(t["fqn"]):
+                e = ("init", "RUNNER")
+            if e:
+                n["kind"] = "entry"
+                n["label"] = e[1]
+                self.entry[key] = e
+
+    def lookup_super_in_project(self, t, m):
+        for s in self.supers(t["fqn"]):
+            for sm, _ in self.methods.get(s, []):
+                if sm["name"] == m["name"] and len(sm["params"]) == len(m["params"]):
+                    return True
+        return False
+
+    def save(self, con):
+        out = defaultdict(list)
+        inn = defaultdict(list)
+        for e in self.edges.values():
+            if e["kind"] == "test":
+                continue
+            out[e["src"]].append(e)
+            inn[e["dst"]].append(e)
+        test_keys = [k for k, n in self.nodes.items() if n["kind"] == "test"]
+        flow = lambda k: [e["dst"] for e in out[k] if self.nodes[e["dst"]]["kind"] != "test"]
+        # per-entry maps, merged by key into the vine
+        reach = defaultdict(set)
+        for ek in self.entry:
+            seen, q = {ek}, deque([ek])
+            while q:
+                x = q.popleft()
+                for y in flow(x):
+                    if y not in seen:
+                        seen.add(y)
+                        q.append(y)
+            for x in seen:
+                reach[x].add(ek)
+        # drop library code nobody in this service reaches
+        for k in [k for k, n in self.nodes.items() if n["lib"] and not reach[k] and n["kind"] != "ext"]:
+            del self.nodes[k]
+        for k in [k for k, n in self.nodes.items() if n["kind"] == "ext" and not inn[k] and not reach[k] and n["file"] == ""]:
+            del self.nodes[k]
+        live = set(self.nodes)
+        edges = [e for e in self.edges.values() if e["src"] in live and e["dst"] in live]
+        out = defaultdict(list)
+        inn = defaultdict(list)
+        for e in edges:
+            out[e["src"]].append(e)
+            inn[e["dst"]].append(e)
+        taken = {}
+        ids = {k: short_id(k, taken) for k in sorted(self.nodes)}
+        # tests: which functions a test reaches within 3 hops
+        tests = []
+        for tk in test_keys:
+            if tk not in live:
+                continue
+            seen, q = {tk: 0}, deque([tk])
+            while q:
+                x = q.popleft()
+                if seen[x] >= 3:
+                    continue
+                for e in out[x]:
+                    y = e["dst"]
+                    if y not in seen and self.nodes[y]["kind"] != "test":
+                        seen[y] = seen[x] + 1
+                        q.append(y)
+            for y, d in seen.items():
+                if d:
+                    tests.append((ids[tk], ids[y], d))
+        # layers: longest path from entries (back edges dropped), externals in the last column
+        vine = [k for k in self.nodes if reach[k] and self.nodes[k]["kind"] not in ("test",) and self.nodes[k]["sub"] != "acc"]
+        loose = [k for k, n in self.nodes.items() if not reach[k] and n["kind"] in ("fn",) and n["sub"] != "acc"]
+        layer = {}
+        for group, roots in ((vine, [k for k in self.entry]), (loose, None)):
+            gs = set(group)
+            if roots is None:
+                roots = [k for k in group if not any(e["src"] in gs for e in inn[k])] or group[:1]
+            back = set()
+            state = {}
+            for r0 in sorted(roots):
+                if r0 in state:
+                    continue
+                stack = [(r0, iter(sorted(e["dst"] for e in out[r0] if e["dst"] in gs)))]
+                state[r0] = 1
+                while stack:
+                    x, it = stack[-1]
+                    nxt = next(it, None)
+                    if nxt is None:
+                        state[x] = 2
+                        stack.pop()
+                        continue
+                    if state.get(nxt) == 1:
+                        back.add((x, nxt))
+                    elif nxt not in state:
+                        state[nxt] = 1
+                        stack.append((nxt, iter(sorted(e["dst"] for e in out[nxt] if e["dst"] in gs))))
+            # longest path via topological order
+            indeg = defaultdict(int)
+            for k in group:
+                for e in out[k]:
+                    if e["dst"] in gs and (k, e["dst"]) not in back:
+                        indeg[e["dst"]] += 1
+            q = deque(sorted(k for k in group if indeg[k] == 0))
+            lay = {k: 0 for k in group}
+            while q:
+                x = q.popleft()
+                for e in out[x]:
+                    y = e["dst"]
+                    if y in gs and (x, y) not in back:
+                        lay[y] = max(lay[y], lay[x] + 1)
+                        indeg[y] -= 1
+                        if indeg[y] == 0:
+                            q.append(y)
+            mx = max([v for k, v in lay.items() if self.nodes[k]["kind"] != "ext"] or [0])
+            for k in group:
+                layer[k] = mx + 1 if self.nodes[k]["kind"] == "ext" else lay[k]
+        pos = self.layout(vine, layer, out, inn, 0)
+        y0 = max([p[1] for p in pos.values()] or [0]) + 3
+        pos.update(self.layout(loose, layer, out, inn, y0))
+        # facts for the one-line summary
+        for k, n in self.nodes.items():
+            n["summary"] = self.summarize(k, n, out)
+        con.execute("delete from nodes")
+        con.execute("delete from edges")
+        con.execute("delete from containers")
+        con.execute("delete from entries")
+        con.execute("delete from tests")
+        try:
+            con.execute("delete from fts")
+        except sqlite3.OperationalError:
+            pass
+        rel = lambda p: os.path.relpath(p, self.root) if p else ""
+        cids = {}
+        for fqn, t in self.types.items():
+            if t["lib"] and not any(n["owner"] == fqn for n in self.nodes.values()):
+                continue
+            cids[fqn] = short_id("c:" + fqn, taken)
+        fcount = defaultdict(int)
+        for k, n in self.nodes.items():
+            if n["kind"] != "ext" or n["file"]:
+                fcount[n["owner"]] += 1
+        for fqn, cid in cids.items():
+            t = self.types[fqn]
+            parent = fqn.rpartition(".")[0] if "." in t["name"] else ""
+            con.execute("insert into containers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (cid, ("test" if t["test"] else t["kind"]), t["name"], fqn, rel(t["file"]), t["line"], t["end"],
+                         cids.get(parent, ""), json.dumps(t["annots"]), json.dumps(t["extends"]),
+                         json.dumps(t["implements"]), json.dumps(t["fields"]), t["pkg"], fcount[fqn]))
+        for k, n in self.nodes.items():
+            i = ids[k]
+            x, y = pos.get(k, (-1, -1))
+            ents = sorted(ids[e] for e in reach[k])
+            fo = len({e["dst"] for e in out[k]})
+            fi = len({e["src"] for e in inn[k]})
+            con.execute("insert into nodes values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
+                         rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
+                         json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], "inherited": n.get("inherited", [])})))
+            try:
+                con.execute("insert into fts values(?,?,?,?,?,?)",
+                            (i, re.sub(r"([a-z])([A-Z])", r"\1 \2", n["name"]) + " " + n["name"], n["sig"], n["summary"],
+                             rel(n["file"]), n["label"]))
+            except sqlite3.OperationalError:
+                pass
+        for e in edges:
+            con.execute("insert into edges values(?,?,?,?,?,?,?)",
+                        (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"]))
+        for k, (kind, label) in self.entry.items():
+            if k in ids:
+                con.execute("insert into entries values(?,?,?,?)",
+                            (ids[k], kind, label, sum(1 for x in reach if k in reach[x])))
+        con.executemany("insert into tests values(?,?,?)", tests)
+        stats = {"files": len({t["file"] for t in self.types.values() if not t["lib"]}),
+                 "lib_files": len({t["file"] for t in self.types.values() if t["lib"]}),
+                 "types": len(cids), "resolved": self.resolved, "unresolved": self.unresolved}
+        con.execute("insert or replace into meta values('stats', ?)", (json.dumps(stats),))
+
+    def layout(self, group, layer, out, inn, y0):
+        cols = defaultdict(list)
+        for k in group:
+            cols[layer[k]].append(k)
+        order = {}
+        gs = set(group)
+        for c in sorted(cols):
+            cols[c].sort(key=lambda k: (self.nodes[k]["owner"], self.nodes[k]["line"]))
+            for i, k in enumerate(cols[c]):
+                order[k] = i
+        for sweep in range(4):
+            rng = sorted(cols) if sweep % 2 == 0 else sorted(cols, reverse=True)
+            for c in rng:
+                def bary(k):
+                    nb = [order[e["src"]] for e in inn[k] if e["src"] in gs and layer[e["src"]] < c] if sweep % 2 == 0 else \
+                         [order[e["dst"]] for e in out[k] if e["dst"] in gs and layer[e["dst"]] > c]
+                    return sum(nb) / len(nb) if nb else order[k]
+                cols[c].sort(key=bary)
+                for i, k in enumerate(cols[c]):
+                    order[k] = i
+        return {k: (layer[k], y0 + order[k]) for k in group}
+
+    def summarize(self, k, n, out):
+        if n["kind"] == "ext":
+            if n["sub"] == "db":
+                inh = " (inherited from " + ", ".join(n.get("inherited", [])) + ")" if n.get("inherited") else ""
+                return f"database call, {spring.db_verb(n['short'].split('.')[-1] if n['m'] is None else n['m']['name'])}{inh}"
+            return {"http": "call to another service over HTTP", "queue": "message sent to a queue",
+                    "llm": "call to a language model"}.get(n["sub"], "external")
+        parts = []
+        if n["doc"]:
+            parts.append(n["doc"].rstrip("."))
+        if n["kind"] == "entry":
+            parts.append("handles " + n["label"])
+        db = [e for e in out[k] if e["kind"] == "db"]
+        if db:
+            verbs = defaultdict(list)
+            for e in db:
+                nm = self.nodes[e["dst"]]["name"]
+                verbs[spring.db_verb(nm.split(".")[-1])].append(nm)
+            parts.append("; ".join(f"{v} db {', '.join(sorted(set(x))[:2])}" for v, x in verbs.items()))
+        for e in out[k]:
+            if e["kind"] in ("http", "queue"):
+                parts.append("calls " + self.nodes[e["dst"]]["label"])
+        if not db and not n["doc"]:
+            calls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] in ("call", "async") and self.nodes[e["dst"]]["kind"] != "ext"]
+            if len(calls) == 1:
+                parts.append("delegates to " + calls[0])
+            elif calls:
+                parts.append(f"calls {len(calls)} fns: " + ", ".join(sorted(set(calls))[:3]) + (" …" if len(calls) > 3 else ""))
+        if n["throws"]:
+            parts.append("throws " + ", ".join(n["throws"][:2]))
+        if n["sub"] == "abstract":
+            impls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] == "dispatch"]
+            parts.append("interface; impl " + (", ".join(impls[:2]) if impls else "none in service"))
+        s = "; ".join(p for p in parts if p)
+        return s[:180]

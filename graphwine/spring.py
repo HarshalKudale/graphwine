@@ -1,0 +1,89 @@
+"""Spring Boot rule pack: what the framework calls (entry points) and what leaves the service (externals)."""
+import re
+
+MAPPINGS = {"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT", "DeleteMapping": "DELETE",
+            "PatchMapping": "PATCH", "RequestMapping": None}
+REPO_BASES = re.compile(r"^(Jpa|Crud|PagingAndSorting|ListCrud|ListPagingAndSorting|Mongo|Reactive\w*|R2dbc|"
+                        r"Elasticsearch|Neo4j|Cassandra|Couchbase|Redis|Keyvalue|QuerydslPredicateExecutor|JpaSpecificationExecutor|)Repository$"
+                        r"|^QuerydslPredicateExecutor$|^JpaSpecificationExecutor$|^BaseMapper$|^IService$")
+READ = re.compile(r"^(find|get|read|query|search|stream|count|exists|select|load|fetch|list)")
+WRITE = re.compile(r"^(save|insert|update|delete|remove|persist|merge|flush|create|upsert|batch)")
+HTTP_VERBS = {"get": "GET", "post": "POST", "put": "PUT", "delete": "DELETE", "patch": "PATCH"}
+REST_TEMPLATE = {"getForObject": "GET", "getForEntity": "GET", "postForObject": "POST", "postForEntity": "POST",
+                 "postForLocation": "POST", "put": "PUT", "delete": "DELETE", "patchForObject": "PATCH",
+                 "exchange": "HTTP", "execute": "HTTP"}
+QUEUE_SENDERS = {"KafkaTemplate": ("kafka", {"send", "sendDefault"}),
+                 "RabbitTemplate": ("rabbit", {"convertAndSend", "send", "convertSendAndReceive"}),
+                 "AmqpTemplate": ("rabbit", {"convertAndSend", "send"}),
+                 "JmsTemplate": ("jms", {"convertAndSend", "send"}),
+                 "StreamBridge": ("stream", {"send"}),
+                 "ApplicationEventPublisher": ("event", {"publishEvent"})}
+WEB_CLIENTS = {"WebClient", "RestClient", "WebClient.Builder", "RestClient.Builder", "Builder"}
+TEST_ANNOTS = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"}
+CONTROLLERS = {"RestController", "Controller"}
+
+
+def first(v):
+    if isinstance(v, list):
+        return v[0] if v else ""
+    return v or ""
+
+
+def entry_for(t, m, class_annots):
+    """Returns (kind, label) if the framework calls this method, else None."""
+    an = {a[0]: a[1] for a in m["annots"]}
+    cls = {a[0]: a[1] for a in class_annots}
+    for a, verb in MAPPINGS.items():
+        if a in an:
+            args = an[a]
+            p = first(args.get("value") or args.get("path"))
+            base = first((cls.get("RequestMapping") or {}).get("value") or (cls.get("RequestMapping") or {}).get("path"))
+            if verb is None:
+                meth = first(args.get("method")) or "ANY"
+                verb = str(meth).split(".")[-1]
+            path = ("/" + "/".join(s.strip("/") for s in (base, p) if s and s.strip("/"))) or "/"
+            return "http", f"{verb} {path}"
+    if "FeignClient" in cls:
+        return None
+    for a, kind, keys in (("KafkaListener", "kafka", ("topics", "value", "topicPattern")),
+                          ("RabbitListener", "rabbit", ("queues", "value")),
+                          ("JmsListener", "jms", ("destination",)),
+                          ("SqsListener", "sqs", ("value", "queueNames"))):
+        if a in an:
+            args = an[a]
+            dest = next((first(args[k]) for k in keys if args.get(k)), m["name"])
+            return "queue", f"{kind.upper()} {dest}"
+    if "Scheduled" in an:
+        args = an["Scheduled"]
+        when = next((f"{k}={first(args[k])}" for k in ("cron", "fixedRate", "fixedDelay", "fixedRateString", "fixedDelayString") if args.get(k)), "")
+        return "sched", f"SCHED {when}".strip()
+    if "EventListener" in an or "TransactionalEventListener" in an:
+        args = an.get("EventListener") or an.get("TransactionalEventListener") or {}
+        ev = first(args.get("classes") or args.get("value")) or (m["params"][0][0] if m["params"] else "event")
+        return "event", f"EVENT {str(ev).replace('.class', '')}"
+    if "Tool" in an:
+        return "tool", f"TOOL {first(an['Tool'].get('name')) or m['name']}"
+    if m["name"] == "main" and "static" in m["mods"] and len(m["params"]) == 1:
+        return "main", "MAIN"
+    if "Bean" in an:
+        return "bean", f"BEAN {m['name']}"
+    if "PostConstruct" in an:
+        return "init", "INIT"
+    return None
+
+
+def is_repo_iface(t, ext_supers):
+    an = {a[0] for a in t["annots"]}
+    if t["kind"] != "interface":
+        return False
+    if an & {"Repository", "Mapper", "RepositoryDefinition"}:
+        return True
+    return any(REPO_BASES.match(s) for s in ext_supers)
+
+
+def db_verb(name):
+    if READ.match(name):
+        return "reads"
+    if WRITE.match(name):
+        return "writes"
+    return "uses"

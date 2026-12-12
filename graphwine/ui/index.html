@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>graphwine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#04140d);--ink:light-dark(#0b0f0d,#e8f3ee);--mut:light-dark(#4d5a54,#9fb5aa);
+--em:#00a86b;--emd:light-dark(#007a4e,#2fd08f);--pk:light-dark(#ffd6e0,#4a2430);--pki:light-dark(#7a1f3a,#ffc2d1);
+--hot:light-dark(#d4145a,#ff5c93);--line:light-dark(#dfe6e2,#1d3a2e);--card:light-dark(#f4f8f6,#0a2219);--node:light-dark(#ffffff,#0d2a1f);
+--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Schibsted Grotesk",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+code,pre{font-family:var(--mono);font-size:12.5px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+.logo{font-weight:800;color:var(--emd);font-size:18px;margin-right:4px}
+select{min-height:38px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);max-width:100%}
+.tabs{display:flex;gap:4px;flex-wrap:wrap}
+.tabs button{min-height:38px;padding:6px 14px;border:1px solid var(--line);background:var(--bg);border-radius:8px;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--em);border-color:var(--em);color:#04140d;font-weight:700}
+.srch{flex:1 1 240px;position:relative}
+.srch input{width:100%;min-height:38px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.res{position:absolute;left:0;right:0;top:42px;background:var(--bg);border:1px solid var(--line);border-radius:8px;z-index:9;display:none;max-height:340px;overflow:auto;box-shadow:0 12px 30px -16px rgba(0,0,0,.4)}
+.res button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 12px;cursor:pointer}
+.res button:hover,.res button:focus-visible{background:var(--card)}
+.res small{color:var(--mut);display:block;font-family:var(--mono);font-size:12px}
+.stats{font-size:13px;color:var(--mut)}
+.opts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);font-size:14px;color:var(--mut);min-height:48px}
+.opts label{display:flex;gap:6px;align-items:center}
+.zoom{margin-left:auto;display:flex;gap:4px}
+.zoom button{min-width:38px;min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
+.main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:0}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr);grid-template-rows:60% 40%}}
+.canvas{overflow:auto;background:radial-gradient(circle,var(--line) 1px,transparent 1.4px) 0 0/22px 22px,var(--bg);border-right:1px solid var(--line);cursor:grab}
+.canvas.drag{cursor:grabbing}
+svg{display:block}
+.n rect{fill:var(--node);stroke:var(--line);stroke-width:1.2}
+.n.entry rect{fill:var(--em);stroke:var(--em)}
+.n.ext rect{fill:var(--pk);stroke:var(--pk)}
+.n.loose rect{stroke-dasharray:4 3}
+.n text{font:500 12px var(--mono);fill:var(--ink);pointer-events:none}
+.n .t2{font:400 10.5px var(--mono);fill:var(--mut)}
+.n.entry text,.n.entry .t2{fill:#04140d}
+.n.ext text,.n.ext .t2{fill:var(--pki)}
+.n{cursor:pointer;transition:opacity .15s}
+.n.shared rect{stroke-width:2.6;stroke:var(--emd)}
+.n.ext.shared rect{stroke:var(--pki)}
+.n.sel rect{stroke:var(--hot);stroke-width:3.5}
+.n.hl rect{stroke:var(--hot);stroke-width:2.4}
+.n.dim,.e.dim{opacity:.1}
+.e{fill:none;stroke:var(--mut);stroke-width:1.2;opacity:.5}
+.e.dispatch{stroke-dasharray:5 4}
+.e.db,.e.http,.e.queue{stroke:var(--pki)}
+.e.hl{stroke:var(--hot);stroke-width:2.4;opacity:1}
+.grp{font:700 13px "Schibsted Grotesk",sans-serif;fill:var(--mut)}
+.side{overflow:auto;padding:14px 16px;font-size:14px}
+.side h3{font:700 15px var(--mono);overflow-wrap:anywhere;margin:0 0 6px}
+.side h4{font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:14px 0 4px}
+.chip{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--card);margin:0 4px 4px 0}
+.chip.entry{background:var(--em);color:#04140d}.chip.ext{background:var(--pk);color:var(--pki)}
+.kv{display:grid;grid-template-columns:70px minmax(0,1fr);gap:3px 10px;margin:8px 0}
+.kv b{color:var(--mut);font-weight:500}
+.lst{list-style:none;margin:0;padding:0}
+.lst li{margin:2px 0}
+.lnk{border:0;background:none;padding:2px 0;color:var(--emd);cursor:pointer;text-align:left;font:500 13px var(--mono);overflow-wrap:anywhere}
+.lnk:hover{text-decoration:underline}
+.mut{color:var(--mut)}
+pre.src{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:320px;margin:6px 0 0}
+.cli{border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--card);font-size:13px}
+.cli code{flex:1;overflow-x:auto;white-space:nowrap}
+.cli button{border:1px solid var(--line);border-radius:8px;background:var(--bg);min-height:32px;padding:2px 10px;cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--mut);padding:0 12px 8px}
+.legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1px solid var(--line);background:var(--node)}
+.legend .l1::before{background:var(--em);border-color:var(--em)}.legend .l2::before{background:var(--pk);border-color:var(--pk)}
+.legend .l3::before{border:2.6px solid var(--emd)}.legend .l4::before{border:1px dashed var(--mut)}
+.empty{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="bar">
+ <span class="logo">graphwine</span>
+ <select id="svc" aria-label="Service"></select>
+ <div class="tabs" role="group" aria-label="View">
+  <button data-v="vine" aria-pressed="true">Vine</button><button data-v="trace" aria-pressed="false">Trace</button><button data-v="path" aria-pressed="false">Path</button><button data-v="impact" aria-pressed="false">Impact</button>
+ </div>
+ <div class="srch"><input id="q" type="search" placeholder="Search functions, classes, routes. Try in:OwnerResource" aria-label="Search" autocomplete="off"><div class="res" id="res" role="listbox"></div></div>
+ <span class="stats" id="stats"></span>
+</div>
+<div class="opts" id="opts"></div>
+<div class="legend"><span class="l1">Entry point</span><span>Function</span><span class="l2">External: database, HTTP, queue, LLM</span><span class="l3">Shared by 2+ entry points</span><span class="l4">Loose: no entry point reaches it</span></div>
+<div class="main">
+ <div class="canvas" id="canvas"><svg id="g" role="img" aria-label="Call graph"></svg></div>
+ <aside class="side" id="side"></aside>
+</div>
+<div class="cli"><span class="mut">Same question for an agent:</span><code id="cmd"></code><button id="copy">Copy</button></div>
+<script>
+const DATA=/*GW_DATA*/null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const W=210,H=44,GX=262,GY=58,PAD=40;
+let S,by,out,inn,st={v:"vine",sel:null,cls:null,entry:null,from:null,to:null,imp:null,loose:true},zoom=1;
+
+function load(i){
+ S=DATA.services[i];by={};out={};inn={};
+ S.nodes.forEach(n=>{by[n.id]=n;out[n.id]=[];inn[n.id]=[]});
+ S.edges.forEach(e=>{const o={s:e[0],d:e[1],k:e[2],line:e[3],conf:e[4],cond:e[5]};out[e[0]].push(o);inn[e[1]].push(o)});
+ S.cbyid={};S.containers.forEach(c=>S.cbyid[c.id]=c);
+ const k={entry:0,fn:0,ext:0};S.nodes.forEach(n=>{if(k[n.kind]!=null)k[n.kind]++});
+ $("#stats").textContent=`${S.stats.files} files · ${k.entry} entries · ${k.fn} fns · ${k.ext} externals · ${S.edges.length} edges · indexed in ${S.stats.build_ms} ms`;
+ const ents=S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>reach(b.id,"down").size-reach(a.id,"down").size);
+ const big=ents[0]?.id;
+ st={v:st.v,sel:null,cls:null,entry:big,from:big,to:null,imp:null,loose:st.loose};
+ const r=big?[...reach(big,"down").keys()]:[];
+ const far=r.filter(k=>by[k].kind=="ext").pop()||r.pop();st.to=far;
+ const shared=S.nodes.filter(n=>n.kind!="entry"&&vis(n)).sort((a,b)=>b.entries.length-a.entries.length)[0];st.imp=shared?.id||S.nodes[0]?.id;
+ render();
+}
+const vis=n=>n.kind!="test"&&n.layer>=0;
+function reach(id,side,lim){const seen=new Map([[id,0]]),q=[id];while(q.length){const x=q.shift();const d=seen.get(x);if(lim&&d>=lim)continue;for(const e of(side=="up"?inn[x]:out[x])){const y=side=="up"?e.s:e.d;if(!seen.has(y)&&by[y].kind!="test"){seen.set(y,d+1);q.push(y)}}}return seen}
+function sp(a,b){const prev=new Map([[a,null]]),q=[a];while(q.length){const x=q.shift();if(x==b)break;for(const e of out[x]){if(!prev.has(e.d)){prev.set(e.d,x);q.push(e.d)}}}if(!prev.has(b))return null;const p=[b];while(p[0]!=a)p.unshift(prev.get(p[0]));return p}
+function label(n){return n.kind=="ext"?n.label:n.name}
+function trunc(s,k){return s.length>k?s.slice(0,k-1)+"…":s}
+function focusSet(){
+ if(st.v=="trace"&&st.entry)return new Set(reach(st.entry,"down").keys());
+ if(st.v=="impact"&&st.imp)return new Set(reach(st.imp,"up").keys());
+ if(st.v=="path"&&st.from&&st.to){const p=sp(st.from,st.to);return p?new Set(p):new Set([st.from,st.to])}
+ return null;
+}
+function render(){
+ drawOpts();
+ const f=focusSet(),showLoose=st.loose||st.v!="vine";
+ let ns=S.nodes.filter(n=>vis(n)&&(showLoose||n.entries.length||n.kind!="fn"));
+ if(f&&st.v!="vine")ns=ns.filter(n=>f.has(n.id));
+ // compact rows when a view shows a subset
+ const rows={};let pos={};
+ if(st.v=="vine"){ns.forEach(n=>pos[n.id]=[n.x,n.y])}
+ else{const cols={};ns.slice().sort((a,b)=>a.y-b.y).forEach(n=>{const c=n.x;cols[c]=(cols[c]||0);pos[n.id]=[c,cols[c]++]})}
+ const firstLoose=Math.min(...ns.filter(n=>n.kind=="fn"&&!n.entries.length).map(n=>pos[n.id][1]),1e9);
+ const mx=Math.max(1,...ns.map(n=>pos[n.id][0]))+1,my=Math.max(1,...ns.map(n=>pos[n.id][1]))+1;
+ const vw=PAD*2+mx*GX,vh=PAD*2+my*GY+20;
+ const XY=id=>[PAD+pos[id][0]*GX,PAD+20+pos[id][1]*GY];
+ const sel=st.sel,nb=new Set();
+ if(sel){nb.add(sel);out[sel].forEach(e=>nb.add(e.d));inn[sel].forEach(e=>nb.add(e.s))}
+ const pathSet=st.v=="path"?f:null;
+ let s="";
+ const ids=new Set(ns.map(n=>n.id));
+ for(const n of ns)for(const e of out[n.id]){if(!ids.has(e.d))continue;
+  const [x1,y1]=XY(e.s),[x2,y2]=XY(e.d);const a=[x1+W,y1+H/2],b=[x2,y2+H/2];
+  let d;if(b[0]>a[0])d=`M${a[0]},${a[1]} C${a[0]+60},${a[1]} ${b[0]-60},${b[1]} ${b[0]},${b[1]}`;
+  else{const yy=Math.max(y1,y2)+H+14;d=`M${a[0]},${a[1]} C${a[0]+50},${yy} ${b[0]-50},${yy} ${b[0]},${b[1]}`}
+  let c="e "+e.k;
+  const onPath=pathSet&&pathSet.has(e.s)&&pathSet.has(e.d)&&(()=>{const p=[...pathSet];return p.indexOf(e.d)==p.indexOf(e.s)+1})();
+  if(sel&&(e.s==sel||e.d==sel)||onPath)c+=" hl";else if(sel)c+=" dim";
+  s+=`<path class="${c}" d="${d}" marker-end="url(#ar)"><title>${esc(by[e.s].name)} → ${esc(label(by[e.d]))}${e.line?` (line ${e.line})`:""}${e.conf!="exact"?" · guessed":""}${e.cond?" · conditional":""}</title></path>`}
+ if(st.v=="vine"&&showLoose&&firstLoose<1e9)s+=`<text class="grp" x="${PAD}" y="${PAD+20+firstLoose*GY-14}">Loose: no entry point reaches these (dead, or called by a framework or library)</text>`;
+ const extCol=Math.max(...ns.filter(n=>n.kind=="ext").map(n=>pos[n.id][0]),-1);
+ if(extCol>=0)s+=`<text class="grp" x="${PAD+extCol*GX}" y="${PAD+8}">Leaves the service</text>`;
+ s+=`<text class="grp" x="${PAD}" y="${PAD+8}">Entry points</text>`;
+ for(const n of ns){const [x,y]=XY(n.id);
+  let c="n "+n.kind+(n.entries.length>1&&n.kind!="entry"?" shared":"")+(n.kind=="fn"&&!n.entries.length?" loose":"");
+  if(n.id==sel)c+=" sel";else if(sel&&nb.has(n.id))c+=" hl";else if(sel)c+=" dim";
+  const t1=n.kind=="ext"?n.label:n.kind=="entry"?n.label:n.short;
+  const own=S.cbyid[n.owner];
+  const t2=n.kind=="entry"?n.name:n.kind=="ext"?({db:"database",http:"HTTP call",queue:"queue",llm:"LLM"}[n.sub]||"external"):(own?own.name:"")+(n.entries.length>1?` · ${n.entries.length} entries`:"");
+  s+=`<g class="${c}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(label(n))}"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="9"/><text x="${x+10}" y="${y+18}">${esc(trunc(t1,26))}</text><text class="t2" x="${x+10}" y="${y+34}">${esc(trunc(t2,30))}</text><title>${esc(n.sig||n.label)}</title></g>`}
+ const svg=$("#g");
+ svg.setAttribute("viewBox",`0 0 ${vw} ${vh}`);svg.setAttribute("width",vw*zoom);svg.setAttribute("height",vh*zoom);
+ svg.innerHTML=`<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--mut)"/></marker></defs>`+s;
+ svg.querySelectorAll(".n").forEach(g=>{g.onclick=()=>pick(g.dataset.id);g.onkeydown=ev=>{if(ev.key=="Enter"||ev.key==" "){ev.preventDefault();pick(g.dataset.id)}}});
+ drawSide();cmd();
+}
+function ensureVisible(id){const g=$(`#g .n[data-id="${id}"]`);if(g){const r=g.getBoundingClientRect(),c=$("#canvas").getBoundingClientRect();if(r.left<c.left||r.right>c.right||r.top<c.top||r.bottom>c.bottom)g.scrollIntoView({block:"center",inline:"center",behavior:"smooth"})}}
+function pick(id){st.sel=id;st.cls=null;if(st.v=="impact")st.imp=id;render();ensureVisible(id)}
+function opt(list,cur,id,lab){return `<select id="${id}" aria-label="${lab}">`+list.map(n=>`<option value="${n.id}"${n.id==cur?" selected":""}>${esc(n.kind=="entry"?n.label+" · "+n.name:label(n))}</option>`).join("")+"</select>"}
+function drawOpts(){
+ const ents=S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>a.label.localeCompare(b.label));
+ const all=S.nodes.filter(n=>vis(n)).sort((a,b)=>(a.kind=="ext")-(b.kind=="ext")||label(a).localeCompare(label(b)));
+ let h="";
+ if(st.v=="vine")h=`<label><input type="checkbox" id="lo"${st.loose?" checked":""}> Show loose functions</label><span>Every entry point's call map, merged where they share functions.</span>`;
+ if(st.v=="trace")h=`<label>Entry point ${opt(ents,st.entry,"o1","Entry point")}</label>`;
+ if(st.v=="path")h=`<label>From ${opt(all,st.from,"o1","From")}</label><label>To ${opt(all,st.to,"o2","To")}</label>`;
+ if(st.v=="impact")h=`<label>If this changes ${opt(all,st.imp,"o1","Changed function")}</label>`;
+ h+=`<span class="zoom"><button id="zo" aria-label="Zoom out">−</button><button id="zf">Fit</button><button id="zi" aria-label="Zoom in">+</button></span>`;
+ $("#opts").innerHTML=h;
+ const o1=$("#o1"),o2=$("#o2"),lo=$("#lo");
+ if(lo)lo.onchange=()=>{st.loose=lo.checked;render()};
+ if(o1)o1.onchange=()=>{if(st.v=="trace")st.entry=o1.value;if(st.v=="path")st.from=o1.value;if(st.v=="impact")st.imp=o1.value;st.sel=o1.value;render()};
+ if(o2)o2.onchange=()=>{st.to=o2.value;render()};
+ $("#zi").onclick=()=>{zoom=Math.min(2.5,zoom*1.25);render()};$("#zo").onclick=()=>{zoom=Math.max(.2,zoom/1.25);render()};
+ $("#zf").onclick=()=>{const svg=$("#g"),vb=svg.viewBox.baseVal,c=$("#canvas");zoom=Math.max(.2,Math.min(1.5,(c.clientWidth-10)/vb.width,(c.clientHeight-10)/vb.height));render()};
+}
+function nlink(id){const n=by[id];return `<button class="lnk" data-go="${id}">${esc(label(n))}</button>`}
+function fileref(n){return n.file?`<code>${esc(n.file.split("/").pop())}:${n.line}${n.end&&n.end!=n.line?"-"+n.end:""}</code>`:""}
+function drawSide(){
+ const side=$("#side");
+ if(st.cls){const c=S.cbyid[st.cls];const fns=S.nodes.filter(n=>n.owner==c.id&&n.kind!="test").sort((a,b)=>a.line-b.line);
+  side.innerHTML=`<h3>${esc(c.name)}</h3><span class="chip">${esc(c.kind)}</span>${c.annots.map(a=>`<span class="chip">@${esc(a)}</span>`).join("")}<div class="kv"><b>Package</b><code>${esc(c.pkg)}</code><b>File</b><code>${esc(c.file)}:${c.line}</code><b>Functions</b><span>${fns.length}</span></div><h4>Functions</h4><ul class="lst">${fns.map(n=>`<li>${nlink(n.id)} <span class="mut">${esc(n.kind=="entry"?n.label:"")}</span></li>`).join("")}</ul>`;
+  bindGo();return}
+ const id=st.sel;
+ if(!id){
+  if(st.v=="impact"&&st.imp){showImpact(side);return}
+  side.innerHTML=`<h3>${esc(S.name)}</h3><p class="mut">Click a node to see what it takes, returns and does, who calls it and what it calls. Search, or switch to Trace, Path or Impact.</p><h4>Entry points</h4><ul class="lst">${S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>a.label.localeCompare(b.label)).map(n=>`<li>${nlink(n.id)}</li>`).join("")}</ul>`;
+  bindGo();return}
+ const n=by[id],own=S.cbyid[n.owner];
+ const ins=inn[id].filter(e=>by[e.s].kind!="test"),outs=out[id];
+ const tests=(S.tests[id]||[]).sort((a,b)=>a[1]-b[1]);
+ const chips=`<span class="chip ${n.kind}">${esc(n.kind=="entry"?n.label:n.kind=="ext"?n.sub:n.sub||"function")}</span>`+(n.entries.length>1&&n.kind!="entry"?`<span class="chip">${n.entries.length} entry points</span>`:"");
+ const er=e=>(e.conf!="exact"?' <span class="mut" title="receiver type guessed">?</span>':"")+(e.cond?' <span class="mut">(if)</span>':"")+(e.k=="dispatch"?' <span class="mut">(impl)</span>':"");
+ let h=`<h3>${esc(label(n))}</h3>${chips}<div class="kv">`+
+  (n.sig&&n.kind!="ext"?`<b>Signature</b><code>${esc(n.sig)}</code>`:"")+
+  (n.file?`<b>Where</b>${fileref(n)}`:"")+
+  (own?`<b>Class</b><button class="lnk" data-cls="${own.id}">${esc(own.name)}</button>`:"")+
+  (n.summary?`<b>Does</b><span>${esc(n.summary)}</span>`:"")+
+  (n.throws&&n.throws.length?`<b>Throws</b><code>${esc(n.throws.join(", "))}</code>`:"")+`</div>`;
+ if(n.entries.length&&n.kind!="entry")h+=`<h4>Reached from</h4><ul class="lst">${n.entries.map(e=>`<li>${nlink(e)}</li>`).join("")}</ul>`;
+ h+=`<h4>Callers (${ins.length})</h4>`+(ins.length?`<ul class="lst">${ins.map(e=>`<li>${nlink(e.s)}${e.line?` <span class="mut">:${e.line}</span>`:""}${er(e)}</li>`).join("")}</ul>`:`<p class="empty">None in this service.</p>`);
+ h+=`<h4>Calls (${outs.length})</h4>`+(outs.length?`<ul class="lst">${outs.map(e=>`<li>${nlink(e.d)}${er(e)}</li>`).join("")}</ul>`:`<p class="empty">Nothing in this service.</p>`);
+ h+=`<h4>Tests (${tests.length})</h4>`+(tests.length?`<ul class="lst">${tests.slice(0,12).map(t=>`<li><code>${esc(by[t[0]]?.name||t[0])}</code> <span class="mut">${t[1]==1?"direct":t[1]+" hops"}</span></li>`).join("")}</ul>`:`<p class="empty">No test reaches it within 3 calls.</p>`);
+ if(S.src[id])h+=`<details><summary>Source</summary><pre class="src">${esc(S.src[id])}</pre></details>`;
+ side.innerHTML=h;bindGo();
+}
+function showImpact(side){const up=reach(st.imp,"up"),ents=[...up.keys()].filter(k=>by[k].kind=="entry"),t=S.tests[st.imp]||[];
+ side.innerHTML=`<h3>If ${esc(label(by[st.imp]))} changes</h3><div class="kv"><b>Functions</b><span>${up.size-1} above it</span><b>Entries</b><span>${ents.length}</span><b>Tests</b><span>${t.length}</span></div><h4>Entry points affected</h4><ul class="lst">${ents.map(e=>`<li>${nlink(e)}</li>`).join("")||"<li class=empty>None</li>"}</ul>`;bindGo()}
+function bindGo(){document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>pick(b.dataset.go));document.querySelectorAll("[data-cls]").forEach(b=>b.onclick=()=>{st.cls=b.dataset.cls;drawSide()})}
+function q2(s){return /[\s"'{}*]/.test(s)?`"${s}"`:s}
+function cmd(){let c;const n=st.sel&&by[st.sel];
+ if(st.v=="trace")c=`gw trace ${q2(by[st.entry]?.label||"")}`;
+ else if(st.v=="path")c=`gw path ${st.from} ${st.to}`;
+ else if(st.v=="impact")c=`gw impact ${st.imp}`;
+ else if(n)c=`gw node ${n.id}   # then: gw callers ${n.id} · gw src ${n.id} · gw ls ${S.cbyid[n.owner]?.name||""}`;
+ else c="gw entries";
+ $("#cmd").textContent=c}
+$("#copy").onclick=()=>navigator.clipboard?.writeText($("#cmd").textContent.split("   #")[0]);
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{st.v=b.dataset.v;document.querySelectorAll(".tabs button").forEach(x=>x.setAttribute("aria-pressed",x==b));if(st.v!="vine")st.sel=null;render()});
+// search, with in:Class scope
+const q=$("#q"),res=$("#res");
+q.oninput=()=>{let t=q.value.trim();if(!t){res.style.display="none";return}
+ let scope=null;const m=t.match(/in:(\S+)/);if(m){scope=m[1].toLowerCase();t=t.replace(m[0],"").trim()}
+ const tl=t.toLowerCase();
+ const cs=S.containers.filter(c=>!scope&&tl&&c.name.toLowerCase().includes(tl)).slice(0,4);
+ const hits=S.nodes.filter(n=>vis(n)&&(!scope||(S.cbyid[n.owner]?.name||"").toLowerCase().includes(scope)||(n.file||"").toLowerCase().includes(scope))&&(!tl||(n.name+" "+n.sig+" "+n.label+" "+n.summary).toLowerCase().includes(tl))).slice(0,30);
+ res.innerHTML=cs.map(c=>`<button data-cls="${c.id}" role="option">${esc(c.name)} <small>${esc(c.kind)} · ${c.nfn} functions</small></button>`).join("")+hits.map(n=>`<button data-go="${n.id}" role="option">${esc(label(n))}<small>${esc(n.sig||n.summary)}</small></button>`).join("")||`<div style="padding:8px 12px" class="mut">No match</div>`;
+ res.style.display="block";
+ res.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{res.style.display="none";pick(b.dataset.go)});
+ res.querySelectorAll("[data-cls]").forEach(b=>b.onclick=()=>{res.style.display="none";st.cls=b.dataset.cls;drawSide()})};
+q.onkeydown=e=>{if(e.key=="Enter"){res.querySelector("button")?.click()}if(e.key=="Escape")res.style.display="none"};
+document.addEventListener("click",e=>{if(!e.target.closest(".srch"))res.style.display="none"});
+// drag to pan
+const cv=$("#canvas");let dr=null;
+cv.addEventListener("pointerdown",e=>{if(e.target.closest(".n"))return;dr=[e.clientX,e.clientY,cv.scrollLeft,cv.scrollTop];cv.classList.add("drag")});
+addEventListener("pointermove",e=>{if(!dr)return;cv.scrollLeft=dr[2]-(e.clientX-dr[0]);cv.scrollTop=dr[3]-(e.clientY-dr[1])});
+addEventListener("pointerup",()=>{dr=null;cv.classList.remove("drag")});
+$("#svc").innerHTML=DATA.services.map((s,i)=>`<option value="${i}">${esc(s.name)} · Java</option>`).join("");
+$("#svc").onchange=()=>load(+$("#svc").value);
+load(0);
+</script>
+</body>
+</html>
