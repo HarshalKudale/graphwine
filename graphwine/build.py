@@ -234,15 +234,26 @@ class Graph:
     def make_nodes(self):
         self.methods = defaultdict(list)   # fqn -> [(m, key)]
         self.repo = {}
+        mbg = set()
+        for fqn, t in self.types.items():
+            top = fqn[len(t["pkg"]) + 1:].split(".")[0] if t["pkg"] else fqn.split(".")[0]
+            outer = (t["pkg"] + "." if t["pkg"] else "") + top
+            if top.endswith("Example") and any(m["name"] == "createCriteria" for m in self.types.get(outer, {}).get("methods", [])):
+                mbg.add(fqn)
+        self._mbg = mbg
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = spring.is_repo_iface(t, ext)
+            self.repo[fqn] = spring.is_repo_iface(t, ext) or (
+                t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
+                and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"]))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
             for m in t["methods"]:
                 key = self.mkey(t, m)
                 self.methods[fqn].append((m, key))
                 cls = t["name"]
                 sub = "ctor" if m["name"] == "<init>" else ("acc" if m["acc"] else ("abstract" if m["abstract"] else ""))
+                if fqn in mbg:
+                    sub = "acc"  # MyBatis Generator criteria builder: a query-building helper, not logic
                 kind = "fn"
                 label = ""
                 if t["test"]:
@@ -420,6 +431,18 @@ class Graph:
         return out, r
 
     def resolve_calls(self):
+        self.ext_impls = defaultdict(set)
+        self.bean_providers = defaultdict(list)
+        for fqn, t in self.types.items():
+            if t["test"]:
+                continue
+            for b in self.ext_supers.get(fqn, []):
+                self.ext_impls[b].add(fqn)
+            for m, k in self.methods.get(fqn, []):
+                if any(a[0] == "Bean" for a in m["annots"]) and m["ret"]:
+                    rb = base_type(m["ret"])
+                    if rb not in self.types and not self.resolve_type(m["ret"], t):
+                        self.bean_providers[rb].append(k)
         self.unresolved = 0
         self.resolved = 0
         names = defaultdict(list)
@@ -454,6 +477,17 @@ class Graph:
             if not b and r[0] == "name":
                 b = {"restTemplate": "RestTemplate", "kafkaTemplate": "KafkaTemplate", "rabbitTemplate": "RabbitTemplate",
                      "jmsTemplate": "JmsTemplate", "streamBridge": "StreamBridge"}.get(r[1], "")
+            if r[0] == "call" and not name.startswith(("ops", "bound")):
+                _, base = self.chain_names(r)
+                bt, _ = self.typeof(base, t, m) if base[0] in ("name", "field") else (None, None)
+                if bt and base_type(bt) in spring.REDIS:
+                    k = self.ext_node(f"cache:redis:{name}", "cache", f"REDIS {name}", short=name)
+                    self.add_edge(key, k, "db", line, "exact", cond)
+                    return True
+            if b in spring.REDIS and not name.startswith(("ops", "bound")):
+                k = self.ext_node(f"cache:redis:{name}", "cache", f"REDIS {name}", short=name)
+                self.add_edge(key, k, "db", line, "exact", cond)
+                return True
             if b == "RestTemplate" and name in spring.REST_TEMPLATE:
                 url = self.arg_text(a0, t)
                 verb = spring.REST_TEMPLATE[name]
@@ -537,6 +571,19 @@ class Graph:
                 self.add_edge(key, k, "db", line, "exact", cond)
                 return True
             return False
+        if tt and fq is None:
+            # a library interface (UserDetailsService, Converter, Runnable...) that this service implements or
+            # provides as a @Bean: link the call to those implementations
+            b = base_type(tt)
+            hits = []
+            for cf in self.ext_impls.get(b, ()):
+                hits += [k for mm, k in self.lookup(cf, name, argc)]
+            hits += self.bean_providers.get(b, [])
+            hits = [h for h in hits if h != key and h in self.nodes]
+            if hits and len(hits) <= 4:
+                for h in hits:
+                    self.add_edge(key, h, "call", line, "likely", cond)
+                return True
         if tt is None and name not in COMMON:
             c = names.get((name, argc), []) if argc >= 0 else [k for (nm, _), ks in names.items() if nm == name for k in ks]
             c = [k for k in c if k != key]
@@ -575,7 +622,7 @@ class Graph:
         tgt = self.nodes.get(hk)
         if tgt is None:
             return False  # test-only or skipped
-        if tgt["sub"] == "acc":
+        if tgt["sub"] == "acc" or (tgt["sub"] == "ctor" and tgt["owner"] in getattr(self, "_mbg", ())):
             return True   # getters/setters: known, not drawn
         kind = {"db": "db", "http": "http", "queue": "queue"}.get(tgt["sub"] if tgt["kind"] == "ext" else "", "call")
         if "Async" in tgt["tags"]:
@@ -605,7 +652,8 @@ class Graph:
             if m is None or n["kind"] != "fn" or t["test"]:
                 continue
             e = spring.entry_for(t, m, t["annots"])
-            if e is None and "Override" in n["tags"] and not callers[key] and not self.lookup_super_in_project(t, m):
+            if e is None and "Override" in n["tags"] and not callers[key] and not self.lookup_super_in_project(t, m) \
+                    and m["name"] not in ("toString", "equals", "hashCode", "compareTo", "clone", "finalize"):
                 ext = self.all_ext_supers(t["fqn"])
                 if ext:
                     e = ("callback", f"CALLBACK {sorted(ext)[0]}.{m['name']}")
@@ -645,8 +693,16 @@ class Graph:
                         q.append(y)
             for x in seen:
                 reach[x].add(ek)
+        # a shared module's own main() or a callback that does nothing here is not this service's entry point
+        for ek, (kind, _) in list(self.entry.items()):
+            n = self.nodes[ek]
+            if n["lib"] and (kind == "main" or (kind == "callback" and not out[ek])):
+                del self.entry[ek]
+                n["kind"], n["label"] = "fn", ""
+                for x in reach:
+                    reach[x].discard(ek)
         # drop library code nobody in this service reaches
-        for k in [k for k, n in self.nodes.items() if n["lib"] and not reach[k] and n["kind"] != "ext"]:
+        for k in [k for k, n in self.nodes.items() if n["lib"] and not reach[k]]:
             del self.nodes[k]
         for k in [k for k, n in self.nodes.items() if n["kind"] == "ext" and not inn[k] and not reach[k] and n["file"] == ""]:
             del self.nodes[k]
@@ -766,7 +822,8 @@ class Graph:
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], "inherited": n.get("inherited", [])})))
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], "inherited": n.get("inherited", []),
+                                     "reflect": self.reflective(n)})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",
                             (i, re.sub(r"([a-z])([A-Z])", r"\1 \2", n["name"]) + " " + n["name"], n["sig"], n["summary"],
@@ -808,12 +865,17 @@ class Graph:
                     order[k] = i
         return {k: (layer[k], y0 + order[k]) for k in group}
 
+    @staticmethod
+    def reflective(n):
+        m = n["m"]
+        return bool(m) and any(c[0] in ("getMethod", "getDeclaredMethod", "invoke", "newInstance", "forName") for c in m["calls"])
+
     def summarize(self, k, n, out):
         if n["kind"] == "ext":
             if n["sub"] == "db":
                 inh = " (inherited from " + ", ".join(n.get("inherited", [])) + ")" if n.get("inherited") else ""
                 return f"database call, {spring.db_verb(n['short'].split('.')[-1] if n['m'] is None else n['m']['name'])}{inh}"
-            return {"http": "call to another service over HTTP", "queue": "message sent to a queue",
+            return {"cache": "Redis cache operation", "http": "call to another service over HTTP", "queue": "message sent to a queue",
                     "llm": "call to a language model"}.get(n["sub"], "external")
         parts = []
         if n["doc"]:
@@ -836,6 +898,8 @@ class Graph:
                 parts.append("delegates to " + calls[0])
             elif calls:
                 parts.append(f"calls {len(calls)} fns: " + ", ".join(sorted(set(calls))[:3]) + (" …" if len(calls) > 3 else ""))
+        if self.reflective(n):
+            parts.append("calls code by reflection, so some callees are not in the graph")
         if n["throws"]:
             parts.append("throws " + ", ".join(n["throws"][:2]))
         if n["sub"] == "abstract":

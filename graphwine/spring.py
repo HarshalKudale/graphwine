@@ -19,6 +19,7 @@ QUEUE_SENDERS = {"KafkaTemplate": ("kafka", {"send", "sendDefault"}),
                  "StreamBridge": ("stream", {"send"}),
                  "ApplicationEventPublisher": ("event", {"publishEvent"})}
 WEB_CLIENTS = {"WebClient", "RestClient", "WebClient.Builder", "RestClient.Builder", "Builder"}
+REDIS = {"RedisTemplate", "StringRedisTemplate", "ReactiveRedisTemplate", "ReactiveStringRedisTemplate"}
 TEST_ANNOTS = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"}
 CONTROLLERS = {"RestController", "Controller"}
 

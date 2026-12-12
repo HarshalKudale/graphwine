@@ -167,7 +167,7 @@ function render(){
   if(n.id==sel)c+=" sel";else if(sel&&nb.has(n.id))c+=" hl";else if(sel)c+=" dim";
   const t1=n.kind=="ext"?n.label:n.kind=="entry"?n.label:n.short;
   const own=S.cbyid[n.owner];
-  const t2=n.kind=="entry"?n.name:n.kind=="ext"?({db:"database",http:"HTTP call",queue:"queue",llm:"LLM"}[n.sub]||"external"):(own?own.name:"")+(n.entries.length>1?` · ${n.entries.length} entries`:"");
+  const t2=n.kind=="entry"?n.name:n.kind=="ext"?({db:"database",cache:"Redis",http:"HTTP call",queue:"queue",llm:"LLM"}[n.sub]||"external"):(own?own.name:"")+(n.entries.length>1?` · ${n.entries.length} entries`:"");
   s+=`<g class="${c}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(label(n))}"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="9"/><text x="${x+10}" y="${y+18}">${esc(trunc(t1,26))}</text><text class="t2" x="${x+10}" y="${y+34}">${esc(trunc(t2,30))}</text><title>${esc(n.sig||n.label)}</title></g>`}
  const svg=$("#g");
  svg.setAttribute("viewBox",`0 0 ${vw} ${vh}`);svg.setAttribute("width",vw*zoom);svg.setAttribute("height",vh*zoom);

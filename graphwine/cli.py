@@ -10,7 +10,7 @@ from collections import defaultdict, deque
 
 from . import build
 
-KTAG = {"db": "db", "http": "http", "queue": "queue", "llm": "llm"}
+KTAG = {"db": "db", "http": "http", "queue": "queue", "llm": "llm", "cache": "redis"}
 FLOW = ("call", "dispatch", "async", "db", "http", "queue")
 
 
@@ -62,7 +62,7 @@ class G:
         return ""
 
     def nm(self, i):
-        return f"{self.n[i]['name']} {i}{self.tag(i)}"
+        return f"{self.n[i]['name']} {i}{self.tag(i)}" + (" [reflection: callees hidden]" if self.n[i]["tags"].get("reflect") else "")
 
     # ---- lookup ----
     def resolve(self, ref, kinds=None, many=False):
@@ -88,6 +88,14 @@ class G:
         hits = self.resolve(ref, kinds)
         if not hits:
             fail(f"no function matches '{ref}'. Try: gw find {ref}")
+        if len(hits) > 1:
+            # an interface method and its implementations are one function to the caller: pick the impl
+            abst = [h for h in hits if self.n[h]["sub"] == "abstract"]
+            if len(abst) == 1:
+                impls = {e["dst"] for e in self.out[abst[0]] if e["kind"] == "dispatch"}
+                rest = [h for h in hits if h != abst[0]]
+                if rest and set(rest) <= impls and len(rest) == 1:
+                    return rest[0]
         if len(hits) > 1:
             lines = [f"'{ref}' matches {len(hits)}; pass an id:"] + [f"  {self.nm(i)}  {self.path(self.n[i]['file'], self.n[i]['line'])}" for i in hits[:12]]
             if len(hits) > 12:
@@ -178,7 +186,7 @@ def cmd_index(args):
     root = os.path.abspath(args.dir)
     import time
     t = time.time()
-    con, n = build.ensure(root, libs=args.lib or [], force=args.force)
+    con, n = build.ensure(root, libs=args.lib, force=args.force)
     g = G(root, con)
     print(stats_line(g) + f" | indexed {n} files in {int((time.time() - t) * 1000)} ms")
 
@@ -351,7 +359,7 @@ def walk(g, i, side, depth, kinds=FLOW):
         for e in (g.inn[x] if side == "src" else g.out[x]):
             y = e[side]
             if e["kind"] in kinds and y not in seen:
-                seen[y] = (d + 1, e)
+                seen[y] = (d + (0 if e["kind"] == "dispatch" else 1), e)
                 q.append(y)
     return seen
 
@@ -363,6 +371,16 @@ def tree(g, i, side, depth, args):
 
     def rec(x, d, prefix):
         es = sorted(g.inn[x] if side == "src" else g.out[x], key=lambda e: e["line"])
+        if side == "src":  # callers of an impl include callers of the interface method it implements
+            flat = []
+            for e in es:
+                if e["kind"] == "dispatch" and e["src"] not in seen:
+                    seen.add(e["src"])
+                    lines.append(f"{prefix}via interface {g.n[e['src']]['name']} {e['src']}")
+                    flat += sorted(g.inn[e["src"]], key=lambda x: x["line"])
+                else:
+                    flat.append(e)
+            es = flat
         for e in es:
             y = e[side]
             if lim and count[0] >= lim:
@@ -375,7 +393,15 @@ def tree(g, i, side, depth, args):
                 lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}")
                 continue
             seen.add(y)
-            lines.append(f"{prefix}{g.nm(y)}{kind}{marks} {line}".rstrip())
+            # interface method with one implementation: print both on one line, keep walking from the impl
+            impls = [x for x in g.out[y] if x["kind"] == "dispatch"] if side == "dst" and g.n[y]["sub"] == "abstract" else []
+            if len(impls) == 1 and impls[0]["dst"] not in seen:
+                z = impls[0]["dst"]
+                seen.add(z)
+                lines.append(f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {line}".rstrip())
+                y = z
+            else:
+                lines.append(f"{prefix}{g.nm(y)}{kind}{marks} {line}".rstrip())
             if d + 1 < depth:
                 rec(y, d + 1, prefix + "  ")
     seen.add(i)
