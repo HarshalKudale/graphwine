@@ -46,7 +46,7 @@ def _say(event, text):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 
 
-CMDS = ("`gw find|node|src|ls|callers|trace|impact|path|touches|apis|ext|uses|grep|stack`")
+CMDS = ("`gw find|node|src|ls|callers|trace|impact|path|touches|apis|ext|uses|grep|stack|recursion`")
 
 
 def _where(cwd):

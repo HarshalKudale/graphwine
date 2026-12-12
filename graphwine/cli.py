@@ -30,6 +30,7 @@ class G:
             e = dict(r)
             e["req"] = frozenset(x for x in (e.get("req") or "").split(",") if x)
             e["off"] = frozenset(x for x in (e.get("off") or "").split(",") if x)
+            e["lines"] = [int(x) for x in (e.get("lines") or "").split(",") if x] or ([e["line"]] if e["line"] else [])
             self.out[e["src"]].append(e)
             self.inn[e["dst"]].append(e)
         self.c = {r["id"]: dict(r) for r in con.execute("select * from containers")}
@@ -278,8 +279,11 @@ def card(g, i, full=False):
         lines.append(f"  {g.path(v['file'], v['line'], v['end'])}" + (f"  in {c['kind']} {c['name']} ({c['pkg']})" if c else ""))
     if v["summary"]:
         lines.append("  does: " + v["summary"])
-    ins = [e for e in g.inn[i]]
-    outs = [e for e in g.out[i]]
+    rl = rec_line(g, i)
+    if rl:
+        lines.append("  " + rl)
+    ins = [e for e in g.inn[i] if e["src"] != i]
+    outs = [e for e in g.out[i] if e["dst"] != i]
     nt = g.con.execute("select count(*) from tests where fn=?", (i,)).fetchone()[0]
     ent = [g.n[e]["label"] for e in v["entries"] if e != i]
     lines.append(f"  reached from {len(v['entries'])} entr{'y' if len(v['entries']) == 1 else 'ies'}" +
@@ -390,17 +394,23 @@ def effects(g, i, depth=3):
         return out
 
     rows = []
-    for e in sorted(g.out[i], key=lambda e: (e["line"] or 0)):
+    r = rec_info(g, i) or {}
+    cyc = set(r.get("cycle") or [i]) if r else set()
+    for e, ln in sorted(((e, ln) for e in g.out[i] for ln in (e.get("lines") or [e["line"]])), key=lambda t: t[1] or 0):
         x = e["dst"]
         w = g.n.get(x)
         if not w or w["kind"] in ("test", "entry"):
             continue
+        e = dict(e, line=ln)
         cond = enclosing_if(g, v, e["line"])
         tern = ternary_cond(g, v, e["line"])
         guard = (f"if ({cond}) " if cond and cond != "else" else "else " if cond == "else" else "")
         guard += f"if ({tern}) " if tern else ("(if) " if e["cond"] and not guard else "")
         if w["kind"] == "ext":
             rows.append(f":{e['line']} {guard}{ext_effect(g, x)}")
+            continue
+        if x in cyc:
+            rows.append(f":{e['line']} {guard}↻ {'itself' if x == i else w['short']} again" + (" (the effects above repeat each level)" if rows else ""))
             continue
         got = reach(x, depth - 1, {i, x})
         if not got:
@@ -412,6 +422,33 @@ def effects(g, i, depth=3):
     return list(dict.fromkeys(rows))
 
 
+def L(e):
+    """':297' or ':297, :304' for every line an edge's calls are on."""
+    ls = e.get("lines") or ([e["line"]] if e.get("line") else [])
+    return ", ".join(f":{x}" for x in ls)
+
+
+def rec_info(g, i):
+    return (g.n[i]["tags"] or {}).get("rec") if isinstance(g.n[i]["tags"], dict) else None
+
+
+def rec_line(g, i):
+    """'recursive: tree walk on route.subRoutes; depth = ...; cost O(n) ...' for a recursive function, or ''."""
+    r = rec_info(g, i)
+    if not r:
+        return ""
+    s = f"recursive ({r['kind']}): " + "; ".join(x for x in (r.get("what"), r.get("bound"), "cost " + r["cost"] if r.get("cost") else "") if x)
+    if r.get("sites"):
+        s += "; calls itself at " + ", ".join(f":{x}" for x in r["sites"]) if not r.get("cycle") else ""
+    if r.get("cycle"):
+        s += "; cycle " + " → ".join(g.n[x]["name"] if x in g.n else x for x in r["cycle"]) + \
+             " at " + ", ".join(f":{x}" for x in r.get("sites", []))
+    for k in ("risk", "note"):
+        if r.get(k):
+            s += f"; {'RISK: ' if k == 'risk' else ''}{r[k]}"
+    return s
+
+
 def fmt_edge(g, e, side):
     j = e[side]
     s = f"{g.n[j]['name']} {j}"
@@ -420,7 +457,7 @@ def fmt_edge(g, e, side):
     marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "") + (" (impl)" if e["kind"] == "dispatch" else "")
     if e.get("via") and e["via"] in g.n:
         marks += f" (via {g.n[e['via']]['short']})"
-    return s + marks + (f" :{e['line']}" if side == "src" and e["kind"] != "dispatch" else "")
+    return s + marks + (f" {L(e)}" if side == "src" and e["kind"] != "dispatch" else "")
 
 
 def cmd_node(args):
@@ -593,11 +630,14 @@ def tree(g, i, side, depth, args):
             count[0] += 1
             blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
             if blocked:  # this caller passes the flag the call below needs as false or empty
-                lines.append(f"{prefix}{g.n[y]['name']} {y} :{e['line']} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
+                lines.append(f"{prefix}{g.n[y]['name']} {y} {L(e)} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
                 continue
             marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "")
             kind = " (impl)" if e["kind"] == "dispatch" else ""
-            line = f":{e['line']}" if e["kind"] != "dispatch" else ""
+            line = L(e) if e["kind"] != "dispatch" else ""
+            if y == x:
+                lines.append(f"{prefix}↻ calls itself {L(e)}" + (f" ({rec_info(g, x)['kind']})" if rec_info(g, x) else ""))
+                continue
             if y in seen:
                 lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}")
                 continue
@@ -856,8 +896,10 @@ def cmd_impact(args):
     rel = set(ids)
     for i in ids:
         rel |= {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
-    sites = sorted({(g.n[e["src"]]["name"], f":{e['line']}")
-                    for r in rel for e in g.inn[r] if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: x[1])
+    sites = sorted({(g.n[e["src"]]["name"], ln)
+                    for r in rel for e in g.inn[r] for ln in (e["lines"] or [e["line"] or 0])
+                    if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test" and e["src"] not in ids}, key=lambda x: (f":{x[1]}", x[0]))
+    sites = [(n, f":{ln}") for n, ln in sites]
     if sites:
         ss, more = cap(sites, args, 12)
         lines.append("called at: " + ", ".join(f"{n} {p}" for n, p in ss) + (f" {more.strip()}" if more else ""))
@@ -971,6 +1013,20 @@ def cmd_loose(args):
     shown, more = cap(ls, args, 30)
     emit(args, shown, f"{len(ls)} fns no entry point reaches (dead, framework-called, or called through a library):\n" +
          "\n".join(f"  {v['id']} {v['name']}  {g.path(v['file'], v['line'], short=True)}" + (f"  ←{len(g.inn[v['id']])}" if g.inn[v["id"]] else "") for v in shown) + ("\n" + more if more else ""))
+
+
+def cmd_recursion(args):
+    """Functions that call themselves, directly or through a cycle, with what stops them and their rough cost."""
+    g = load(args)
+    q = (args.text or "").lower()
+    rs = [v for v in g.n.values() if rec_info(g, v["id"]) and (not q or q in v["name"].lower() or q in v["file"].lower())]
+    rs.sort(key=lambda v: (not rec_info(g, v["id"]).get("risk"), v["file"], v["line"]))
+    shown, more = cap(rs, args, 30)
+    out = [f"{len(rs)} recursive function{'s' if len(rs) != 1 else ''}" + (" (risky first)" if any(rec_info(g, v["id"]).get("risk") for v in rs) else "") + ":"]
+    for v in shown:
+        out.append(f"  {v['name']} {v['id']}  {g.path(v['file'], v['line'], short=True)}  ← {len(v['entries'])} entry points")
+        out.append("      " + rec_line(g, v["id"]))
+    emit(args, [dict(v, rec=rec_info(g, v["id"])) for v in shown], "\n".join(out) + ("\n" + more if more else ""))
 
 
 def cmd_serve(args):
@@ -1276,7 +1332,8 @@ def cmd_ext(args):
                     continue
                 nm = s["name"]
                 who[(sub, grp)].add(nm.rsplit(".", 1)[0] if "." in nm else nm)
-                site[(sub, grp, op)].append((nm, g.path(s["file"], e["line"], short=True)))
+                for ln in e["lines"] or [e["line"]]:
+                    site[(sub, grp, op)].append((nm, g.path(s["file"], ln, short=True)))
         by[sub][grp].add(op)
         ents[(sub, grp)] |= set(v["entries"])
 
@@ -1381,6 +1438,12 @@ def cmd_stack(args):
     from . import look
     loc = look.Locator(g)
     lines, frames, skipped = [], [], 0
+    rep = [0]
+
+    def flush():  # a frame repeated back to back is recursion: say how many times instead of repeating it
+        if rep[0]:
+            lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
+            rep[0] = 0
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)
@@ -1395,6 +1458,11 @@ def cmd_stack(args):
             if node is None:
                 skipped += 1
                 continue
+            if frames and frames[-1] == (node, ln):
+                rep[0] += 1
+                skipped = 0
+                continue
+            flush()
             if skipped:
                 lines.append(f"    ... {skipped} library frames")
                 skipped = 0
@@ -1411,7 +1479,7 @@ def cmd_stack(args):
                     lines.append(f"        | {t[:150]}")
                 lines.append(f"        > {code[:170]}")
                 seen = set()
-                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
+                for e in sorted((dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])), key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
                     if lo <= (e["line"] or 0) <= ln and e["kind"] != "dispatch" and d["id"] not in seen and d["short"] != "<init>":
                         seen.add(d["id"])
@@ -1425,7 +1493,7 @@ def cmd_stack(args):
                 call = re.sub(r"\s+", " ", re.sub(r"\(\{ ", "({", re.sub(r",\s*\}", " }", call)))
                 lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {call[:220]}")
                 done = []  # what this frame already did before the failing call
-                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
+                for e in sorted((dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])), key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
                     if v["line"] <= (e["line"] or 0) < ln and e["kind"] != "dispatch" and d["short"] != "<init>" and d["kind"] != "ext":
                         w = side_effects(g, d["id"])
@@ -1439,8 +1507,12 @@ def cmd_stack(args):
                     lines.append("        checks it passed first: " + "; ".join(chk[:5]))
             frames.append((node, ln))
             continue
+        if not m and re.match(r"at\s.*\((?:<anonymous>|native|node:[^)]*)\)$|at\s+(?:async\s+)?node:", s):
+            skipped += 1  # a runtime frame such as Array.flatMap
+            continue
         if not m:
             if s and not s.startswith("..."):
+                flush()
                 if skipped:
                     lines.append(f"    ... {skipped} library frames")
                     skipped = 0
@@ -1459,6 +1531,11 @@ def cmd_stack(args):
         if node is None:
             skipped += 1
             continue
+        if frames and frames[-1] == (node, ln):
+            rep[0] += 1
+            skipped = 0
+            continue
+        flush()
         if skipped:
             lines.append(f"    ... {skipped} library frames")
             skipped = 0
@@ -1473,7 +1550,7 @@ def cmd_stack(args):
                 lines.append(f"        | {t[:150]}")
             lines.append(f"        > {code[:170]}")
             seen = set()
-            for e in g.out[node]:  # what the guarding calls do, so the condition reads without opening them
+            for e in (dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])):  # what the guarding calls do, so the condition reads without opening them
                 d = g.n[e["dst"]]
                 if lo <= (e["line"] or 0) <= ln and d["file"] and d["id"] not in seen and e["kind"] != "dispatch" \
                         and d["short"] != d["name"].split(".")[0]:
@@ -1492,6 +1569,7 @@ def cmd_stack(args):
                         break
             lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
         frames.append((node, ln))
+    flush()
     if skipped:
         lines.append(f"    ... {skipped} library frames")
     if frames:
@@ -1588,6 +1666,8 @@ def main(argv=None):
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
     add("loose", cmd_loose, "functions no entry point reaches")
+    add("recursion", cmd_recursion, "functions that call themselves: what stops them, rough cost, risks",
+        lambda p: p.add_argument("text", nargs="?"))
     p = add("grep", cmd_grep, "search code text; hits come back as the functions and entry points they are in",
             lambda p: p.add_argument("pattern", nargs="+"), lambda p: p.add_argument("-F", action="store_true", help="fixed string"),
             lambda p: p.add_argument("-i", action="store_true"), lambda p: p.add_argument("-w", action="store_true"),

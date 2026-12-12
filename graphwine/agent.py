@@ -36,8 +36,8 @@ This repo has a graphwine index. {where} Use gw instead of grep/find/cat to find
 - `gw find TEXT` functions, classes, routes · `gw node FN` signature, summary, callers, calls · `gw src FN` its source · `gw ls CLASS --public` (fields too for DTOs)
 - `gw callers FN -d 3` · `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches · `gw path A B` · `gw impact FN` call sites + affected entry points
 - `gw touches db|redis|http|queue|NAME --writes|--reads` entry points reaching a table, cache or service · `gw apis [text]` all HTTP APIs with their body types · `gw ext [text]` all external systems
-- `gw uses Type|Class.field|CONST|config.key` where it is used · `gw grep TEXT` text search answered per function and entry point · `gw stack "PASTED TRACE"` map a stack trace · `gw changed [git range]` what a diff affects
-Marks: `(if)` conditional, `⇒` interface dispatch, `(via X)` call made through helper X, `EVENT x` an emitted event reaching its listener.
+- `gw uses Type|Class.field|CONST|config.key` where it is used · `gw grep TEXT` text search answered per function and entry point · `gw stack "PASTED TRACE"` map a stack trace · `gw changed [git range]` what a diff affects · `gw recursion` recursive functions, what stops them, cost
+Marks: `↻` a call to itself, `(if)` conditional, `⇒` interface dispatch, `(via X)` call made through helper X, `EVENT x` an emitted event reaching its listener.
 {END}
 """
 
@@ -365,7 +365,7 @@ description: Set up graphwine, a code index that answers where code is, who call
 graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer code questions with short `gw` commands instead of grep chains.
 
 1. Check that `gw` is installed: run `gw --help`. If it is missing, stop and tell the user to install it once per machine:
-   `git clone https://github.com/HarshalKudale/graphwine && pipx install -e ./graphwine`
+   `pipx install "git+https://github.com/HarshalKudale/graphwine@agent-setup"` (or `python3 -m pip install --user` with the same address)
    Don't install it yourself unless they ask.
 2. From the repo root, run `gw setup --dry-run`. It lists the backend services it found and what it will change.
    Check the list against the repo: each entry should be a backend service (its own server or Spring Boot app), not a frontend app or the whole repo when the repo holds several apps. If one is missing or wrong, pass the service folders yourself: `gw setup --dry-run path/one path/two`.

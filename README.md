@@ -10,8 +10,13 @@ Status: demo. Languages:
 
 ## Install and set up a repo
 
-    git clone https://github.com/HarshalKudale/graphwine && pipx install -e ./graphwine   # once per machine
-    gw skill install          # once per machine: adds the /graphwine skill to Claude Code
+Once per machine (Python 3.9+; the repo is private, so git needs GitHub access, for example `gh auth setup-git` or an SSH key):
+
+    pipx install "git+https://github.com/HarshalKudale/graphwine@agent-setup"
+    # or, without pipx:  python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine@agent-setup"
+    gw skill install          # adds the /graphwine skill to Claude Code
+
+To update later: `pipx upgrade graphwine` (or the pip command again with `--upgrade --force-reinstall`).
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
 - finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
@@ -46,6 +51,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw uses THING             where a type, field, constant or config key is used, with call sites and endpoints
     gw grep TEXT              text search answered per function and entry point
     gw stack "TRACE"          map a pasted stack trace to code, conditions, catches and endpoints
+    gw recursion [text]       recursive functions and call cycles: what stops each one, rough cost, risks
     gw entries, gw loose, gw changed [git range]
     gw serve                  the 2D map at 127.0.0.1:7878
     gw export out.html dirs   one static HTML map
@@ -53,7 +59,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw hook                   just the Claude Code hint hooks (gw setup adds them)
     gw instructions           print the agent instruction block (for other agents)
 
-Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface dispatch. Add `--json` for machine output.
+Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface dispatch, `↻` a call to itself (recursion). Add `--json` for machine output.
 
 ## Benchmark
 
@@ -63,5 +69,5 @@ graphwine used about half the tokens and half the tool calls of Graphify and of 
 See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
-Known gaps: Python is not supported yet; only one call edge is kept per caller and callee, so a second call site to the same function is not listed; writes made by reflection are flagged, not resolved;
+Known gaps: Python is not supported yet; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the rg cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.

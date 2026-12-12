@@ -83,8 +83,8 @@ class Locator:
 
 def _callers(g, i):
     rel = {i} | {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
-    return sorted({(e["src"], g.n[e["src"]]["short"], e["line"]) for r in rel for e in g.inn[r]
-                   if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: (x[2] or 0))
+    return sorted({(e["src"], g.n[e["src"]]["short"], ln) for r in rel for e in g.inn[r] for ln in (e.get("lines") or [e["line"]])
+                   if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test" and e["src"] != i}, key=lambda x: (x[2] or 0))
 
 
 def call_sites(g, i, k=5):
