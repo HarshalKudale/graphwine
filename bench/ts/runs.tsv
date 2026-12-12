@@ -5,3 +5,7 @@ CAL	base	1	134384	0	1342	-	per-arm calibration
 Q1	gw	1	140220	1	9483	partial	6/6 callers, 8/8 entries + false MCP import-activities (tool before flag gates)
 Q1	gfy	1	143818	4	22233	partial	6/6 callers, 8/8 entries + false MCP import-activities
 Q1	base	1	155577	11	45060	full	6/6 callers, 8/8 entries, ruled out import-activities
+Q1	gw	2	141491	3	13717	partial	gw said 8; agent re-added import-activities by hand (gw gave no reason it was ruled out)
+Q2	gw	1	158964	13	48103	full	all steps + guards, listener, cache, queue
+Q2	gfy	1	172658	15	72811	full	all steps
+Q2	base	1	191918	27	85887	full	all steps

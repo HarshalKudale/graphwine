@@ -376,9 +376,10 @@ def walk(g, i, side, depth, kinds=FLOW):
     # that only runs when the flag is set (up: edge.off vs the req of the edge below; down: edge.req vs off above)
     seen = {i: (0, None)}
     states = {(i, frozenset())}
-    q = deque([(i, frozenset(), 0)])
+    q = deque([(i, frozenset(), 0, None)])
+    pruned = []
     while q:
-        x, gate, d = q.popleft()
+        x, gate, d, below = q.popleft()
         if depth and d >= depth:
             continue
         for e in (g.inn[x] if side == "src" else g.out[x]):
@@ -386,6 +387,7 @@ def walk(g, i, side, depth, kinds=FLOW):
             if e["kind"] not in kinds:
                 continue
             if gate and (e.get("off", ()) if side == "src" else e.get("req", ())) & gate:
+                pruned.append((e, sorted((e.get("off", ()) if side == "src" else e.get("req", ())) & gate), below))
                 continue
             nd = d + (0 if e["kind"] == "dispatch" else 1)
             ng = e.get("req", frozenset()) if side == "src" else e.get("off", frozenset())
@@ -394,8 +396,23 @@ def walk(g, i, side, depth, kinds=FLOW):
             states.add((y, ng))
             if y not in seen or seen[y][0] > nd:
                 seen[y] = (nd, e)
-            q.append((y, ng, nd))
+            q.append((y, ng, nd, e))
+    g.pruned = pruned
     return seen
+
+
+def pruned_lines(g, side="src"):
+    """Callers left out because they pass a flag as false or a list as empty that a call below needs."""
+    out, done = [], set()
+    for e, keys, below in getattr(g, "pruned", []):
+        a = (e[side], e["line"])
+        if a in done:
+            continue
+        done.add(a)
+        a = e[side]
+        where = f" at {g.nm(below['src'])} :{below['line']}" if below else ""
+        out.append(f"  {g.nm(a)} :{e['line']} passes {', '.join(keys)} as false/empty; the call{where} only runs when it is set")
+    return (["paths ruled out by arguments:"] + out) if out else []
 
 
 def tree(g, i, side, depth, args):
@@ -403,7 +420,7 @@ def tree(g, i, side, depth, args):
     count = [0]
     lim = None if args.all else 60
 
-    def rec(x, d, prefix):
+    def rec(x, d, prefix, gate=frozenset()):
         es = sorted(g.inn[x] if side == "src" else g.out[x], key=lambda e: e["line"])
         if side == "src":  # callers of an impl include callers of the interface method it implements
             flat = []
@@ -420,6 +437,10 @@ def tree(g, i, side, depth, args):
             if lim and count[0] >= lim:
                 return
             count[0] += 1
+            blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
+            if blocked:  # this caller passes the flag the call below needs as false or empty
+                lines.append(f"{prefix}{g.n[y]['name']} {y} :{e['line']} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
+                continue
             marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "")
             kind = " (impl)" if e["kind"] == "dispatch" else ""
             line = f":{e['line']}" if e["kind"] != "dispatch" else ""
@@ -437,7 +458,7 @@ def tree(g, i, side, depth, args):
             else:
                 lines.append(f"{prefix}{g.nm(y)}{kind}{marks} {line}".rstrip())
             if d + 1 < depth:
-                rec(y, d + 1, prefix + "  ")
+                rec(y, d + 1, prefix + "  ", e.get("req", frozenset()) if side == "src" else e.get("off", frozenset()))
     seen.add(i)
     rec(i, 0, "  ")
     if lim and count[0] >= lim:
@@ -688,10 +709,15 @@ def cmd_impact(args):
         es, more = cap(sorted(ents, key=lambda k: g.n[k]["label"]), args, 25)
         w = max(len(g.n[k]["label"]) for k in es)
         lines += [f"  {g.n[k]['label']:<{w}}  {g.n[k]['name']} {k}" for k in es] + ([more] if more else [])
+    pl = []
+    for i in ids:
+        walk(g, i, "src", args.d)
+        pl += [x for x in pruned_lines(g) if x not in pl]
     mids = sorted([k for k in fns if g.n[k]["kind"] != "entry"], key=lambda k: (up[k][0], g.n[k]["name"]))
     if mids:
         ms, more = cap(mids, args, 15)
         lines.append("via: " + ", ".join(f"{g.n[k]['name']}" for k in ms) + (f" {more.strip()}" if more else ""))
+    lines += pl
     if tests:
         ts, more = cap(tests, args, 8)
         lines.append("tests: " + ", ".join(g.n[t]["name"] for t in ts) + (f" {more.strip()}" if more else ""))
