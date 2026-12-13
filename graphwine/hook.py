@@ -95,13 +95,17 @@ def _where(cwd):
     return ([root], "") if root else (find_below(cwd), "below")
 
 
+def _q(p):
+    """A path as one safe shell word that can't be read as an option."""
+    return shlex.quote("./" + p if p.startswith("-") else p)
+
+
 def _dash_c(root, cwd):
     """'' when gw run from cwd finds this index by itself, else '-C <dir> '."""
     cwd = os.path.abspath(cwd)
     if cwd == root or cwd.startswith(root + os.sep):
         return ""
-    rel = os.path.relpath(root, cwd)
-    return f"-C {shlex.quote('./' + rel if rel.startswith('-') else rel)} "
+    return f"-C {_q(os.path.relpath(root, cwd))} "
 
 
 def hook_run(kind):
@@ -116,7 +120,7 @@ def hook_run(kind):
             _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: use {CMDS} before grep or reading whole files; "
                                  "each answer is a few lines (see the graphwine block in CLAUDE.md).")
         elif roots:
-            rel = ", ".join(shlex.quote(os.path.relpath(r, cwd)) for r in roots)
+            rel = ", ".join(_q(os.path.relpath(r, cwd)) for r in roots)
             _say("SessionStart", f"graphwine indexes in this repo: {rel}. Use {CMDS} with `-C <dir>` (or from inside that folder) "
                                  "before grep or reading whole files (see the graphwine block in CLAUDE.md).")
         return
