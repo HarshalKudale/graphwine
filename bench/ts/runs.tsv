@@ -87,3 +87,27 @@ Q10	gfy	2	151635	9	40339	full
 Q10	base	2	153593	7	34420	full	
 Q11	gfy	2	144163	5	24180	full	
 Q11	base	2	146150	5	23040	full	
+CAL	gw	2	134862	0	1515	-	recursion branch: snippet adds gw recursion
+Q1	gw	R1	142758	3	15558	full	recursion branch
+Q2	gw	R1	155655	10	49620	full	recursion branch
+Q3	gw	R1	142627	4	23462	full	recursion branch
+Q4	gw	R1	143017	3	16570	full	recursion branch
+Q5	gw	R1	140012	2	10095	full	recursion branch
+Q6	gw	R1	150722	7	32535	full	recursion branch
+Q7	gw	R1	143582	3	18851	full	recursion branch
+Q8	gw	R1	148226	6	24683	full	recursion branch
+Q9	gw	R1	141976	3	14471	full	recursion branch
+Q10	gw	R1	145179	4	20534	full	recursion branch
+Q11	gw	R1	141093	2	15577	full	recursion branch
+Q12	gw	R1	141017	3	12310	full	recursion branch
+Q13	gw	R1	149210	5	26606	full	recursion branch
+Q14	gw	R1	145353	3	16375	full	recursion branch
+Q15	gw	R1	144974	4	21990	full	recursion branch
+Q15	gfy	1	175844	14	71859	full	recursion question (also lists a test-only helper)
+Q15	base	1	161220	18	80262	full	recursion question
+Q6	gw	R2	148453	4	21590	full	recursion branch
+Q13	gw	R2	148490	5	26845	full	recursion branch
+Q6	gw	R3	148072	4	23773	full	recursion branch
+Q13	gw	R3	148188	5	24877	full	recursion branch
+Q6	gw	M1	146814	4	21836	full	control: main code, same session as branch runs
+Q13	gw	M1	147639	4	25168	full	control: main code, same session as branch runs

@@ -7,11 +7,24 @@ from collections import defaultdict
 
 CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 CODE_GLOBS = ["*" + e for e in CODE_EXTS]
-SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql", ".env*"]
+SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql"]
+# .env files are left out on purpose: they hold secrets, and gw output goes into the agent's context
 
 
 def roots(g):
     return [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
+
+
+_warned = []
+
+
+def warn_rg():
+    """gw grep, gw uses and the callers cross-check run ripgrep; without it they would come back empty and look like 'no hits'."""
+    if not _warned:
+        _warned.append(1)
+        import sys
+        from .agent import RG_HINT
+        print("graphwine: " + RG_HINT, file=sys.stderr)
 
 
 def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
@@ -19,6 +32,7 @@ def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
            "-g", "!*.min.js", "-g", "!*.d.ts", "-g", "!package-lock.json", "-g", "!coverage", "--hidden", "-g", "!.git"]
     for gl in globs or SRC_GLOBS:
         cmd += ["-g", gl]
+    cmd += ["-g", "!.env*"]  # never print secrets from .env files
     if fixed:
         cmd.append("-F")
     if icase:
@@ -28,6 +42,9 @@ def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
     cmd += ["-e", pat] + roots(g)
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+    except FileNotFoundError:
+        warn_rg()
+        return []
     except Exception:
         return []
     hits = []
@@ -68,8 +85,8 @@ class Locator:
 
 def _callers(g, i):
     rel = {i} | {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
-    return sorted({(e["src"], g.n[e["src"]]["short"], e["line"]) for r in rel for e in g.inn[r]
-                   if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: (x[2] or 0))
+    return sorted({(e["src"], g.n[e["src"]]["short"], ln) for r in rel for e in g.inn[r] for ln in (e.get("lines") or [e["line"]])
+                   if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test" and e["src"] != i}, key=lambda x: (x[2] or 0))
 
 
 def call_sites(g, i, k=5):

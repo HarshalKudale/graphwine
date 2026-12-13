@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import shlex
 import subprocess
 import sys
 from collections import defaultdict, deque
@@ -30,6 +31,7 @@ class G:
             e = dict(r)
             e["req"] = frozenset(x for x in (e.get("req") or "").split(",") if x)
             e["off"] = frozenset(x for x in (e.get("off") or "").split(",") if x)
+            e["lines"] = [int(x) for x in (e.get("lines") or "").split(",") if x] or ([e["line"]] if e["line"] else [])
             self.out[e["src"]].append(e)
             self.inn[e["dst"]].append(e)
         self.c = {r["id"]: dict(r) for r in con.execute("select * from containers")}
@@ -162,10 +164,39 @@ def find_root(start):
         d = p
 
 
+def find_below(start, depth=4):
+    """Indexes in folders under start (a monorepo opened at its root). Skips dependency and build folders."""
+    from .build import SKIP_DIRS
+    top = os.path.abspath(start)
+    found = []
+    for base, subdirs, _ in os.walk(top):
+        if os.path.exists(os.path.join(base, ".graphwine", "graph.db")):
+            found.append(base)
+            subdirs[:] = []
+            continue
+        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+            subdirs[:] = []
+        subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
+    return found
+
+
+def pick_root(start):
+    root = find_root(start)
+    if root:
+        return root
+    below = find_below(start)
+    if len(below) == 1:
+        return below[0]
+    if below:
+        fail("several graphwine indexes below here; run gw inside one or pass -C:\n" +
+             "\n".join(f"  gw -C {shlex.quote(os.path.relpath(b))} ..." for b in below))
+    return None
+
+
 def load(args):
-    root = find_root(args.C or ".")
+    root = pick_root(args.C or ".")
     if root is None:
-        fail("no graphwine index here. Run: gw index <service-dir>")
+        fail("no graphwine index here. Run: gw setup (or gw index <service-dir>)")
     con, n = build.ensure(root)
     if n:
         print(f"(reindexed {n} changed file{'s' if n != 1 else ''})", file=sys.stderr)
@@ -211,7 +242,7 @@ def stats_line(g):
 def cmd_stats(args):
     g = load(args)
     st = json.loads(g.con.execute("select v from meta where k='stats'").fetchone()[0])
-    emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, JDK, Spring APIs)")
+    emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)")
 
 
 def cmd_find(args):
@@ -249,8 +280,11 @@ def card(g, i, full=False):
         lines.append(f"  {g.path(v['file'], v['line'], v['end'])}" + (f"  in {c['kind']} {c['name']} ({c['pkg']})" if c else ""))
     if v["summary"]:
         lines.append("  does: " + v["summary"])
-    ins = [e for e in g.inn[i]]
-    outs = [e for e in g.out[i]]
+    rl = rec_line(g, i)
+    if rl:
+        lines.append("  " + rl)
+    ins = [e for e in g.inn[i] if e["src"] != i]
+    outs = [e for e in g.out[i] if e["dst"] != i]
     nt = g.con.execute("select count(*) from tests where fn=?", (i,)).fetchone()[0]
     ent = [g.n[e]["label"] for e in v["entries"] if e != i]
     lines.append(f"  reached from {len(v['entries'])} entr{'y' if len(v['entries']) == 1 else 'ies'}" +
@@ -361,17 +395,23 @@ def effects(g, i, depth=3):
         return out
 
     rows = []
-    for e in sorted(g.out[i], key=lambda e: (e["line"] or 0)):
+    r = rec_info(g, i) or {}
+    cyc = set(r.get("cycle") or [i]) if r else set()
+    for e, ln in sorted(((e, ln) for e in g.out[i] for ln in (e.get("lines") or [e["line"]])), key=lambda t: t[1] or 0):
         x = e["dst"]
         w = g.n.get(x)
         if not w or w["kind"] in ("test", "entry"):
             continue
+        e = dict(e, line=ln)
         cond = enclosing_if(g, v, e["line"])
         tern = ternary_cond(g, v, e["line"])
         guard = (f"if ({cond}) " if cond and cond != "else" else "else " if cond == "else" else "")
         guard += f"if ({tern}) " if tern else ("(if) " if e["cond"] and not guard else "")
         if w["kind"] == "ext":
             rows.append(f":{e['line']} {guard}{ext_effect(g, x)}")
+            continue
+        if x in cyc:
+            rows.append(f":{e['line']} {guard}↻ {'itself' if x == i else w['short']} again" + (" (the effects above repeat each level)" if rows else ""))
             continue
         got = reach(x, depth - 1, {i, x})
         if not got:
@@ -383,6 +423,33 @@ def effects(g, i, depth=3):
     return list(dict.fromkeys(rows))
 
 
+def L(e):
+    """':297' or ':297, :304' for every line an edge's calls are on."""
+    ls = e.get("lines") or ([e["line"]] if e.get("line") else [])
+    return ", ".join(f":{x}" for x in ls)
+
+
+def rec_info(g, i):
+    return (g.n[i]["tags"] or {}).get("rec") if isinstance(g.n[i]["tags"], dict) else None
+
+
+def rec_line(g, i):
+    """'recursive: tree walk on route.subRoutes; depth = ...; cost O(n) ...' for a recursive function, or ''."""
+    r = rec_info(g, i)
+    if not r:
+        return ""
+    s = f"recursive ({r['kind']}): " + "; ".join(x for x in (r.get("what"), r.get("bound"), "cost " + r["cost"] if r.get("cost") else "") if x)
+    if r.get("sites"):
+        s += "; calls itself at " + ", ".join(f":{x}" for x in r["sites"]) if not r.get("cycle") else ""
+    if r.get("cycle"):
+        s += "; cycle " + " → ".join(g.n[x]["name"] if x in g.n else x for x in r["cycle"]) + \
+             " at " + ", ".join(f":{x}" for x in r.get("sites", []))
+    for k in ("risk", "note"):
+        if r.get(k):
+            s += f"; {'RISK: ' if k == 'risk' else ''}{r[k]}"
+    return s
+
+
 def fmt_edge(g, e, side):
     j = e[side]
     s = f"{g.n[j]['name']} {j}"
@@ -391,7 +458,7 @@ def fmt_edge(g, e, side):
     marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "") + (" (impl)" if e["kind"] == "dispatch" else "")
     if e.get("via") and e["via"] in g.n:
         marks += f" (via {g.n[e['via']]['short']})"
-    return s + marks + (f" :{e['line']}" if side == "src" and e["kind"] != "dispatch" else "")
+    return s + marks + (f" {L(e)}" if side == "src" and e["kind"] != "dispatch" else "")
 
 
 def cmd_node(args):
@@ -564,11 +631,14 @@ def tree(g, i, side, depth, args):
             count[0] += 1
             blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
             if blocked:  # this caller passes the flag the call below needs as false or empty
-                lines.append(f"{prefix}{g.n[y]['name']} {y} :{e['line']} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
+                lines.append(f"{prefix}{g.n[y]['name']} {y} {L(e)} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
                 continue
             marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "")
             kind = " (impl)" if e["kind"] == "dispatch" else ""
-            line = f":{e['line']}" if e["kind"] != "dispatch" else ""
+            line = L(e) if e["kind"] != "dispatch" else ""
+            if y == x:
+                lines.append(f"{prefix}↻ calls itself {L(e)}" + (f" ({rec_info(g, x)['kind']})" if rec_info(g, x) else ""))
+                continue
             if y in seen:
                 lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}")
                 continue
@@ -595,6 +665,9 @@ def rg_check(g, i):
     """Text hits of the name that the graph did not account for: calls it could not type."""
     v = g.n[i]
     name = v["short"] if v["sub"] != "ctor" else v["name"].split(".")[-2]
+    if not shutil_which("rg"):
+        from .look import warn_rg
+        warn_rg()
     if not shutil_which("rg") or not name.isidentifier():
         return None
     roots = [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
@@ -824,8 +897,10 @@ def cmd_impact(args):
     rel = set(ids)
     for i in ids:
         rel |= {e["dst"] for e in g.out[i] if e["kind"] == "dispatch"} | {e["src"] for e in g.inn[i] if e["kind"] == "dispatch"}
-    sites = sorted({(g.n[e["src"]]["name"], f":{e['line']}")
-                    for r in rel for e in g.inn[r] if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test"}, key=lambda x: x[1])
+    sites = sorted({(g.n[e["src"]]["name"], ln)
+                    for r in rel for e in g.inn[r] for ln in (e["lines"] or [e["line"] or 0])
+                    if e["kind"] != "dispatch" and g.n[e["src"]]["kind"] != "test" and e["src"] not in ids}, key=lambda x: (f":{x[1]}", x[0]))
+    sites = [(n, f":{ln}") for n, ln in sites]
     if sites:
         ss, more = cap(sites, args, 12)
         lines.append("called at: " + ", ".join(f"{n} {p}" for n, p in ss) + (f" {more.strip()}" if more else ""))
@@ -941,9 +1016,23 @@ def cmd_loose(args):
          "\n".join(f"  {v['id']} {v['name']}  {g.path(v['file'], v['line'], short=True)}" + (f"  ←{len(g.inn[v['id']])}" if g.inn[v["id"]] else "") for v in shown) + ("\n" + more if more else ""))
 
 
+def cmd_recursion(args):
+    """Functions that call themselves, directly or through a cycle, with what stops them and their rough cost."""
+    g = load(args)
+    q = (args.text or "").lower()
+    rs = [v for v in g.n.values() if rec_info(g, v["id"]) and (not q or q in v["name"].lower() or q in v["file"].lower())]
+    rs.sort(key=lambda v: (not rec_info(g, v["id"]).get("risk"), v["file"], v["line"]))
+    shown, more = cap(rs, args, 30)
+    out = [f"{len(rs)} recursive function{'s' if len(rs) != 1 else ''}" + (" (risky first)" if any(rec_info(g, v["id"]).get("risk") for v in rs) else "") + ":"]
+    for v in shown:
+        out.append(f"  {v['name']} {v['id']}  {g.path(v['file'], v['line'], short=True)}  ← {len(v['entries'])} entry points")
+        out.append("      " + rec_line(g, v["id"]))
+    emit(args, [dict(v, rec=rec_info(g, v["id"])) for v in shown], "\n".join(out) + ("\n" + more if more else ""))
+
+
 def cmd_serve(args):
     from . import serve
-    root = find_root(args.C or ".")
+    root = pick_root(args.C or ".")
     if root is None:
         fail("no graphwine index here. Run: gw index <service-dir>")
     serve.serve(root, args.port)
@@ -951,7 +1040,7 @@ def cmd_serve(args):
 
 def cmd_export(args):
     from . import serve
-    roots = [find_root(r) or fail(f"no index in {r}") for r in (args.dirs or [args.C or "."])]
+    roots = [pick_root(r) or fail(f"no index in {r}") for r in (args.dirs or [args.C or "."])]
     serve.export(roots, args.out, args.title)
     print(f"wrote {args.out}")
 
@@ -959,6 +1048,25 @@ def cmd_export(args):
 def cmd_hook(args):
     from . import hook
     print(hook.run(args.action, args.scope))
+
+
+def cmd_setup(args):
+    from . import agent
+    if args.remove:
+        print(agent.unsetup(args.dirs[0] if args.dirs else "."))
+    else:
+        print(agent.setup(args.dirs, args))
+
+
+def cmd_skill(args):
+    from . import agent
+    print(agent.skill(args.action, args.scope))
+
+
+def cmd_instructions(args):
+    from . import agent
+    dirs = [os.path.abspath(d) for d in args.dirs] or [pick_root(".") or os.path.abspath(".")]
+    print(agent.instructions(dirs, agent.git_top(dirs[0]) or dirs[0]).rstrip())
 
 
 # ---------------- grep-chain replacements ----------------
@@ -1060,7 +1168,7 @@ def cmd_uses(args):
         cls, mem = x.rsplit(".", 1)
         return uses_member(args, g, cls.split(".")[-1], mem)
     if CONST.match(x):
-        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + [".env*", "*.yml", "*.yaml", "*.json"])
+        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + ["*.yml", "*.yaml", "*.json"])
         return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
     if x[:1].isupper():
         hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
@@ -1225,7 +1333,8 @@ def cmd_ext(args):
                     continue
                 nm = s["name"]
                 who[(sub, grp)].add(nm.rsplit(".", 1)[0] if "." in nm else nm)
-                site[(sub, grp, op)].append((nm, g.path(s["file"], e["line"], short=True)))
+                for ln in e["lines"] or [e["line"]]:
+                    site[(sub, grp, op)].append((nm, g.path(s["file"], ln, short=True)))
         by[sub][grp].add(op)
         ents[(sub, grp)] |= set(v["entries"])
 
@@ -1330,6 +1439,12 @@ def cmd_stack(args):
     from . import look
     loc = look.Locator(g)
     lines, frames, skipped = [], [], 0
+    rep = [0]
+
+    def flush():  # a frame repeated back to back is recursion: say how many times instead of repeating it
+        if rep[0]:
+            lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
+            rep[0] = 0
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)
@@ -1344,6 +1459,11 @@ def cmd_stack(args):
             if node is None:
                 skipped += 1
                 continue
+            if frames and frames[-1] == (node, ln):
+                rep[0] += 1
+                skipped = 0
+                continue
+            flush()
             if skipped:
                 lines.append(f"    ... {skipped} library frames")
                 skipped = 0
@@ -1360,7 +1480,7 @@ def cmd_stack(args):
                     lines.append(f"        | {t[:150]}")
                 lines.append(f"        > {code[:170]}")
                 seen = set()
-                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
+                for e in sorted((dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])), key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
                     if lo <= (e["line"] or 0) <= ln and e["kind"] != "dispatch" and d["id"] not in seen and d["short"] != "<init>":
                         seen.add(d["id"])
@@ -1374,7 +1494,7 @@ def cmd_stack(args):
                 call = re.sub(r"\s+", " ", re.sub(r"\(\{ ", "({", re.sub(r",\s*\}", " }", call)))
                 lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {call[:220]}")
                 done = []  # what this frame already did before the failing call
-                for e in sorted(g.out[node], key=lambda e: e["line"] or 0):
+                for e in sorted((dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])), key=lambda e: e["line"] or 0):
                     d = g.n[e["dst"]]
                     if v["line"] <= (e["line"] or 0) < ln and e["kind"] != "dispatch" and d["short"] != "<init>" and d["kind"] != "ext":
                         w = side_effects(g, d["id"])
@@ -1388,8 +1508,12 @@ def cmd_stack(args):
                     lines.append("        checks it passed first: " + "; ".join(chk[:5]))
             frames.append((node, ln))
             continue
+        if not m and re.match(r"at\s.*\((?:<anonymous>|native|node:[^)]*)\)$|at\s+(?:async\s+)?node:", s):
+            skipped += 1  # a runtime frame such as Array.flatMap
+            continue
         if not m:
             if s and not s.startswith("..."):
+                flush()
                 if skipped:
                     lines.append(f"    ... {skipped} library frames")
                     skipped = 0
@@ -1408,6 +1532,11 @@ def cmd_stack(args):
         if node is None:
             skipped += 1
             continue
+        if frames and frames[-1] == (node, ln):
+            rep[0] += 1
+            skipped = 0
+            continue
+        flush()
         if skipped:
             lines.append(f"    ... {skipped} library frames")
             skipped = 0
@@ -1422,7 +1551,7 @@ def cmd_stack(args):
                 lines.append(f"        | {t[:150]}")
             lines.append(f"        > {code[:170]}")
             seen = set()
-            for e in g.out[node]:  # what the guarding calls do, so the condition reads without opening them
+            for e in (dict(e, line=x) for e in g.out[node] for x in (e["lines"] or [e["line"]])):  # what the guarding calls do, so the condition reads without opening them
                 d = g.n[e["dst"]]
                 if lo <= (e["line"] or 0) <= ln and d["file"] and d["id"] not in seen and e["kind"] != "dispatch" \
                         and d["short"] != d["name"].split(".")[0]:
@@ -1441,6 +1570,7 @@ def cmd_stack(args):
                         break
             lines.append(f"    {v['name']}  {g.path(v['file'], short=True)}  :{ln} {code[:170]}")
         frames.append((node, ln))
+    flush()
     if skipped:
         lines.append(f"    ... {skipped} library frames")
     if frames:
@@ -1489,6 +1619,8 @@ def main(argv=None):
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `gw ... | head` ends quietly
     ap = argparse.ArgumentParser(prog="gw", description="graphwine: a 2D function map of a service, for agents")
+    from . import __version__
+    ap.add_argument("--version", action="version", version=f"graphwine {__version__}")
     ap.add_argument("-C", help="run as if started in this directory")
     ap.add_argument("--json", action="store_true", help="machine output")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1535,6 +1667,8 @@ def main(argv=None):
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
     add("loose", cmd_loose, "functions no entry point reaches")
+    add("recursion", cmd_recursion, "functions that call themselves: what stops them, rough cost, risks",
+        lambda p: p.add_argument("text", nargs="?"))
     p = add("grep", cmd_grep, "search code text; hits come back as the functions and entry points they are in",
             lambda p: p.add_argument("pattern", nargs="+"), lambda p: p.add_argument("-F", action="store_true", help="fixed string"),
             lambda p: p.add_argument("-i", action="store_true"), lambda p: p.add_argument("-w", action="store_true"),
@@ -1551,6 +1685,19 @@ def main(argv=None):
             lambda p: p.add_argument("dirs", nargs="*"), lambda p: p.add_argument("--title", default="graphwine"))
     p = add("hook-run", lambda a: __import__("graphwine.hook", fromlist=["x"]).hook_run(a.kind), "(used by the hooks)",
             lambda p: p.add_argument("kind"))
+    p = add("setup", cmd_setup, "one step: index the repo's services, CLAUDE.md block, Claude Code hooks, git hooks",
+            lambda p: p.add_argument("dirs", nargs="*", help="service folders (default: detect them)"),
+            lambda p: p.add_argument("--dry-run", action="store_true", help="show what it would do"),
+            lambda p: p.add_argument("--remove", action="store_true", help="take out the CLAUDE.md block and all hooks"),
+            lambda p: p.add_argument("--force", action="store_true", help="re-parse every file"),
+            lambda p: p.add_argument("--no-claude-md", action="store_true"),
+            lambda p: p.add_argument("--no-hook", action="store_true"),
+            lambda p: p.add_argument("--no-git-hooks", action="store_true"))
+    p = add("skill", cmd_skill, "install the /graphwine skill for Claude Code (runs gw setup for you)",
+            lambda p: p.add_argument("action", choices=["install", "remove", "show"]),
+            lambda p: p.add_argument("--scope", choices=["user", "project"], default="user"))
+    add("instructions", cmd_instructions, "print the agent instruction block (for AGENTS.md or another agent)",
+        lambda p: p.add_argument("dirs", nargs="*"))
     p = add("hook", cmd_hook, "install or remove the optional Claude Code hint hook",
             lambda p: p.add_argument("action", choices=["install", "remove", "show"]),
             lambda p: p.add_argument("--scope", choices=["project", "user"], default="project"))

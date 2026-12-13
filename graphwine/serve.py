@@ -58,8 +58,14 @@ def export(roots, out, title="graphwine"):
 
 
 def serve(root, port=7878):
+    allowed = {f"{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")} | ({"127.0.0.1", "localhost"} if port == 80 else set())
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            # only answer requests made to this machine by name, so a web page can't read the map through DNS rebinding
+            host = (self.headers.get("Host") or "").lower()
+            if host not in allowed:
+                self.send_error(403, "graphwine serves only http://127.0.0.1 and http://localhost")
+                return
             body = page([root], os.path.basename(root)).encode()
             self.send_response(200)
             self.send_header("content-type", "text/html; charset=utf-8")
