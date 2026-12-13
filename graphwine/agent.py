@@ -5,6 +5,7 @@ hooks and git hooks that rebuild the index after a pull or branch switch. `gw sk
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -22,12 +23,13 @@ RG_HINT = "ripgrep (rg) is not installed, so text search and the callers cross-c
 
 def instructions(dirs, top):
     rel = [os.path.relpath(d, top) for d in dirs]
+    q = [shell_path(r) for r in rel]
     if rel == ["."]:
         where = "Run gw from the repo root."
     elif len(rel) == 1:
-        where = f"Run gw from `{rel[0]}` or pass `-C {rel[0]}`."
+        where = f"Run gw from `{rel[0]}` or pass `-C {q[0]}`."
     else:
-        where = "Indexed services (run gw inside one, or pass `-C DIR`): " + ", ".join(f"`{r}`" for r in rel) + "."
+        where = "Indexed services (run gw inside one, or pass `-C DIR`): " + ", ".join(f"`{r}`" for r in q) + "."
     return f"""{START}
 ## Code index (graphwine)
 
@@ -40,6 +42,13 @@ This repo has a graphwine index. {where} Use gw instead of grep/find/cat to find
 Marks: `↻` a call to itself, `(if)` conditional, `⇒` interface dispatch, `(via X)` call made through helper X, `EVENT x` an emitted event reaching its listener.
 {END}
 """
+
+
+def shell_path(p):
+    """A path as one safe shell word: quoted when it holds anything but plain characters, and never read as an option."""
+    if p.startswith("-"):
+        p = "./" + p
+    return shlex.quote(p)
 
 
 def git_top(start):
@@ -240,17 +249,47 @@ def hooks_dir(top):
 
 
 def git_hook_block(dirs, top):
-    rel = " ".join(f'"{os.path.relpath(d, top)}"' for d in dirs)
+    rel = " ".join(shell_path(os.path.relpath(d, top)) for d in dirs)
     return (f"{GSTART} (rebuild the graphwine index in the background after a pull, merge, rebase or branch switch)\n"
             f'if command -v gw >/dev/null 2>&1; then\n'
             f'  ( cd "$(git rev-parse --show-toplevel)" && for d in {rel}; do gw index "$d" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 &\n'
             f"fi\n{GEND}\n")
 
 
+def tracked_hooks(top, hd):
+    """The hooks folder when it is part of the repo (core.hooksPath set to a committed folder such as .githooks):
+    editing it would change hooks the whole team runs."""
+    rel = os.path.relpath(os.path.realpath(hd), os.path.realpath(top))
+    if rel.startswith("..") or rel == ".git" or rel.startswith(".git" + os.sep):
+        return None
+    r = subprocess.run(["git", "ls-files", "--", rel], cwd=top, capture_output=True, text=True)
+    return rel if r.stdout.strip() else None
+
+
+def keep_local(top, rel):
+    """Keep a file we create out of git without touching the shared .gitignore: add it to .git/info/exclude."""
+    r = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=top, capture_output=True)
+    if r.returncode == 0:
+        return
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    p = r.stdout.strip()
+    if r.returncode != 0 or not p:
+        return
+    p = p if os.path.isabs(p) else os.path.join(top, p)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    old = open(p, encoding="utf8").read() if os.path.exists(p) else ""
+    line = "/" + rel.replace(os.sep, "/")
+    if line not in old.splitlines():
+        with open(p, "a", encoding="utf8") as fh:
+            fh.write(("" if not old or old.endswith("\n") else "\n") + line + "\n")
+
+
 def install_git_hooks(dirs, top, remove=False):
     hd = hooks_dir(top)
     if not hd:
         return []
+    if tracked_hooks(top, hd):
+        return None
     os.makedirs(hd, exist_ok=True)
     block = git_hook_block(dirs, top)
     done = []
@@ -296,9 +335,12 @@ def setup(dirs, args):
     if not args.no_claude_md:
         plan.append("write the gw instruction block into CLAUDE.md" + (" and AGENTS.md" if os.path.exists(os.path.join(top, "AGENTS.md")) else ""))
     if not args.no_hook:
-        plan.append("add the Claude Code hint hooks to .claude/settings.json")
+        plan.append("add the Claude Code hint hooks to .claude/settings.local.json (your own file, kept out of git)")
     if not args.no_git_hooks and git_top(top):
-        plan.append("add post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background")
+        hd = hooks_dir(top)
+        th = tracked_hooks(top, hd) if hd else None
+        plan.append(f"skip git hooks: this repo's hooks live in {th}, which is committed and shared" if th else
+                    "add post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background")
     if not shutil.which("rg"):
         plan.append("WARNING: " + RG_HINT)
     if args.dry_run:
@@ -315,12 +357,18 @@ def setup(dirs, args):
             out.append(f"AGENTS.md {write_block(os.path.join(top, 'AGENTS.md'), block)}")
     if not args.no_hook:
         out.append(hook.run("install", "project", base=top))
+        if git_top(top):
+            keep_local(top, os.path.join(".claude", "settings.local.json"))
     if not args.no_git_hooks and git_top(top):
         done = install_git_hooks(dirs, top)
-        out.append("git hooks: " + (", ".join(done) + " installed" if done else "already in place"))
+        if done is None:
+            out.append(f"git hooks: skipped, this repo's hooks live in {tracked_hooks(top, hooks_dir(top))}, which is committed and shared. "
+                       "The index still refreshes itself on every gw call.")
+        else:
+            out.append("git hooks: " + (", ".join(done) + " installed" if done else "already in place"))
     if not shutil.which("rg"):
         out.append("WARNING: " + RG_HINT)
-    out.append("done. Try: gw " + ("" if len(dirs) == 1 and dirs[0] == top else f"-C {os.path.relpath(dirs[0], top)} ") + "apis")
+    out.append("done. Try: gw " + ("" if len(dirs) == 1 and dirs[0] == top else f"-C {shell_path(os.path.relpath(dirs[0], top))} ") + "apis")
     return "\n".join(out)
 
 
@@ -350,7 +398,7 @@ def unsetup(top):
         pass
     if git_top(top):
         done = install_git_hooks([], top, remove=True)
-        out.append("git hooks removed: " + (", ".join(done) or "none"))
+        out.append("git hooks removed: " + (", ".join(done or []) or "none"))
     out.append("indexes (.graphwine folders) left in place; delete them by hand if you want")
     return "\n".join(out)
 
@@ -373,11 +421,11 @@ graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, T
 3. Run `gw setup` (with the same folders, if you passed any). It:
    - indexes each service; the index lives in `<service>/.graphwine/` and git-ignores itself,
    - writes a gw instruction block into CLAUDE.md (and AGENTS.md if the repo has one), between graphwine markers,
-   - adds the Claude Code hint hooks to `.claude/settings.json`,
+   - adds the Claude Code hint hooks to `.claude/settings.local.json` (the user's own file, kept out of git),
    - adds post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background.
 4. If it prints a ripgrep warning, tell the user how to install ripgrep; `gw grep`, `gw uses` and the callers cross-check need it.
 5. Check it works: run `gw stats` and `gw apis` (or `gw entries`) in each service, or with `-C <service>`, and show the user the stats line and one or two entry points.
-6. Tell the user in a few lines what changed. CLAUDE.md and `.claude/settings.json` are files they may want to commit; the index is not.
+6. Tell the user in a few lines what changed. CLAUDE.md is a shared file: committing the block is their call (on a team or work repo they may want to keep it uncommitted). The index and `.claude/settings.local.json` stay out of git.
 
 To remove everything except the index folders: `gw setup --remove`. To rebuild an index from scratch: `gw index <service> --force`.
 After setup, follow the instruction block in CLAUDE.md for code questions in this repo.

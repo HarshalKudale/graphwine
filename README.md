@@ -22,8 +22,8 @@ Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (
 - finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
 - indexes each one into `<service>/.graphwine/`, which git-ignores itself,
 - writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
-- adds the Claude Code hint hooks to `.claude/settings.json`,
-- adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background.
+- adds the Claude Code hint hooks to `.claude/settings.local.json` (your own file, kept out of git),
+- adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background (skipped when the repo's hooks folder is committed and shared, such as a `.githooks` folder set as `core.hooksPath`).
 
 `gw setup --remove` takes all of that out again (the index folders stay). To index by hand: `gw index path/to/service --lib path/to/shared-lib`.
 ripgrep (`rg`) is needed for `gw grep`, `gw uses` and the callers cross-check; gw warns when it is missing.

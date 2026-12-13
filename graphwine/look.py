@@ -7,7 +7,8 @@ from collections import defaultdict
 
 CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 CODE_GLOBS = ["*" + e for e in CODE_EXTS]
-SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql", ".env*"]
+SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql"]
+# .env files are left out on purpose: they hold secrets, and gw output goes into the agent's context
 
 
 def roots(g):
@@ -31,6 +32,7 @@ def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
            "-g", "!*.min.js", "-g", "!*.d.ts", "-g", "!package-lock.json", "-g", "!coverage", "--hidden", "-g", "!.git"]
     for gl in globs or SRC_GLOBS:
         cmd += ["-g", gl]
+    cmd += ["-g", "!.env*"]  # never print secrets from .env files
     if fixed:
         cmd.append("-F")
     if icase:

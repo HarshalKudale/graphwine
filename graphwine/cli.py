@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import shlex
 import subprocess
 import sys
 from collections import defaultdict, deque
@@ -188,7 +189,7 @@ def pick_root(start):
         return below[0]
     if below:
         fail("several graphwine indexes below here; run gw inside one or pass -C:\n" +
-             "\n".join(f"  gw -C {os.path.relpath(b)} ..." for b in below))
+             "\n".join(f"  gw -C {shlex.quote(os.path.relpath(b))} ..." for b in below))
     return None
 
 
@@ -1167,7 +1168,7 @@ def cmd_uses(args):
         cls, mem = x.rsplit(".", 1)
         return uses_member(args, g, cls.split(".")[-1], mem)
     if CONST.match(x):
-        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + [".env*", "*.yml", "*.yaml", "*.json"])
+        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + ["*.yml", "*.yaml", "*.json"])
         return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
     if x[:1].isupper():
         hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])

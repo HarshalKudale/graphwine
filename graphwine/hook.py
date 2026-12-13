@@ -4,6 +4,7 @@ question for less. A session opened above the indexes (a monorepo root) finds th
 import json
 import os
 import re
+import shlex
 import sys
 
 HOOKS = {
@@ -14,12 +15,50 @@ MARK = "gw hook-run"
 
 
 def settings_path(scope, base=None):
-    base = os.path.expanduser("~") if scope == "user" else (base or os.getcwd())
-    return os.path.join(base, ".claude", "settings.json")
+    """user: ~/.claude/settings.json. project: .claude/settings.local.json, the per-person file Claude Code keeps out
+    of git, so teammates without gw don't get hooks they can't run."""
+    if scope == "user":
+        return os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+    return os.path.join(base or os.getcwd(), ".claude", "settings.local.json")
+
+
+def _drop_ours(p):
+    """Take our hooks out of an older shared .claude/settings.json (earlier versions wrote there). Leaves the file
+    alone when it holds none."""
+    if not os.path.exists(p):
+        return False
+    try:
+        with open(p, encoding="utf8") as fh:
+            cur = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    hooks = cur.get("hooks") or {}
+    changed = False
+    for ev in HOOKS:
+        keep = [h for h in hooks.get(ev, []) if not any(MARK in x.get("command", "") for x in h.get("hooks", []))]
+        if len(keep) != len(hooks.get(ev, [])):
+            changed = True
+            if keep:
+                hooks[ev] = keep
+            else:
+                del hooks[ev]
+    if not changed:
+        return False
+    if not hooks:
+        cur.pop("hooks", None)
+    with open(p, "w", encoding="utf8") as fh:
+        json.dump(cur, fh, indent=2)
+        fh.write("\n")
+    return True
 
 
 def run(action, scope="project", base=None):
     p = settings_path(scope, base)
+    note = ""
+    if scope == "project" and action != "show":
+        old = os.path.join(os.path.dirname(p), "settings.json")
+        if _drop_ours(old):
+            note = f" (and took the older copy out of {old})"
     cur = {}
     if os.path.exists(p):
         with open(p, encoding="utf8") as fh:
@@ -39,7 +78,7 @@ def run(action, scope="project", base=None):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf8") as fh:
         json.dump(cur, fh, indent=2)
-    return f"{'installed' if action == 'install' else 'removed'} graphwine hooks in {p}"
+    return f"{'installed' if action == 'install' else 'removed'} graphwine hooks in {p}{note}"
 
 
 def _say(event, text):
@@ -61,7 +100,8 @@ def _dash_c(root, cwd):
     cwd = os.path.abspath(cwd)
     if cwd == root or cwd.startswith(root + os.sep):
         return ""
-    return f"-C {os.path.relpath(root, cwd)} "
+    rel = os.path.relpath(root, cwd)
+    return f"-C {shlex.quote('./' + rel if rel.startswith('-') else rel)} "
 
 
 def hook_run(kind):
@@ -76,7 +116,7 @@ def hook_run(kind):
             _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: use {CMDS} before grep or reading whole files; "
                                  "each answer is a few lines (see the graphwine block in CLAUDE.md).")
         elif roots:
-            rel = ", ".join(os.path.relpath(r, cwd) for r in roots)
+            rel = ", ".join(shlex.quote(os.path.relpath(r, cwd)) for r in roots)
             _say("SessionStart", f"graphwine indexes in this repo: {rel}. Use {CMDS} with `-C <dir>` (or from inside that folder) "
                                  "before grep or reading whole files (see the graphwine block in CLAUDE.md).")
         return
