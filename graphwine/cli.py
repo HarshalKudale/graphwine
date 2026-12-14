@@ -1321,7 +1321,7 @@ def cmd_stack(args):
     """Map a pasted Java or Node stack trace to graph functions and the entry points behind them."""
     g = load(args)
     if args.file and args.file != "-" and os.path.exists(args.file):
-        text = open(args.file).read()
+        text = open(args.file, encoding="utf-8", errors="replace").read()
     elif args.file and args.file != "-":
         text = args.file  # the trace itself, passed as one quoted argument
     else:
@@ -1524,7 +1524,20 @@ def cmd_stack(args):
     emit(args, {"frames": [f for f, _ in frames]}, "\n".join(lines))
 
 
+def utf8_io():
+    """Always speak UTF-8: a Windows console or pipe defaults to a code page (cp1252 and the like) that cannot print
+    the arrows gw uses or non-English names and comments, and Python then stops with UnicodeEncodeError."""
+    for name in ("stdout", "stderr", "stdin"):
+        st = getattr(sys, name, None)
+        if st is not None and hasattr(st, "reconfigure"):
+            try:
+                st.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv=None):
+    utf8_io()
     import signal
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `gw ... | head` ends quietly

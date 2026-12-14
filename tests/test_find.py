@@ -28,6 +28,7 @@ public class OrderService {
     private final OxClient ox;
     public OrderService(OxClient ox) { this.ox = ox; }
     // the text "utexternal" and "ut/external" appear here only in comments and strings
+    /** 按位置查找 → returns the matching client */
     public String find(String id) { String s = "ut/external"; return ox.locations(id); }
     public String findAll() { return "all"; }
     public String reorder(String id) { return id; }
@@ -56,9 +57,10 @@ public class OrderController {
 }
 
 
-def gw(root, *args, stdin=None):
-    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, text=True, input=stdin)
-    return r.returncode, r.stdout + r.stderr
+def gw(root, *args, stdin=None, env=None):
+    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, input=(stdin or "").encode("utf-8"),
+                       env=dict(os.environ, **(env or {})))
+    return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
 
 
 class FindTest(unittest.TestCase):
@@ -133,13 +135,21 @@ class FindTest(unittest.TestCase):
 
     def test_at_maps_grep_output(self):
         svc = os.path.join(BASE, "domain", "OrderService.java")
-        code, out = gw(self.root, "at", stdin=f"{svc}:9:    public String find(String id) {{ ... }}\nnot a hit\n")
+        code, out = gw(self.root, "at", stdin=f"{svc}:10:    public String find(String id) {{ ... }}\nnot a hit\n")
         self.assertEqual(code, 0, out)
         self.assertIn("OrderService.find", out)
         self.assertIn("PUT /client/findbylocations", out)
         self.assertIn("1 line without file:line skipped", out)
-        code, out = gw(self.root, "at", "OrderService.java:9")
+        code, out = gw(self.root, "at", "OrderService.java:10")
         self.assertIn("OrderService.find", out)
+
+    def test_non_ascii_output_on_a_code_page_console(self):
+        # a Windows console or pipe defaults to a code page such as cp1252, which has no 按 or →
+        for args in (("find", "find"), ("node", "OrderService.find"), ("trace", "PUT /client/findbylocations")):
+            code, out = gw(self.root, *args, env={"PYTHONIOENCODING": "cp1252"})
+            self.assertEqual(code, 0, out)
+        code, out = gw(self.root, "find", "find", env={"PYTHONIOENCODING": "cp1252"})
+        self.assertIn("按位置查找", out)
 
     def test_callers_from_the_graph(self):
         code, out = gw(self.root, "--json", "callers", "OrderService.find")
