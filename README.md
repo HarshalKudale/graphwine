@@ -26,7 +26,12 @@ pip installs `gw` into a scripts folder and warns when that folder is not on PAT
 
 - macOS and Linux: the folder is usually `~/.local/bin` (Linux) or `~/Library/Python/3.X/bin` (macOS). Add it to your shell profile, then open a new terminal:
   `echo 'export PATH="$PATH:FOLDER"' >> ~/.zshrc` (or `~/.bashrc` for bash), with FOLDER replaced by the folder from the warning.
-- Windows: the folder looks like `C:\Users\you\AppData\Roaming\Python\Python312\Scripts`. Open Start, search "Edit environment variables for your account", select Path, choose Edit, then New, paste the folder and press OK. Open a new terminal.
+- Windows: the folder looks like `C:\Users\you\AppData\Roaming\Python\Python312\Scripts`, or with Python from the Microsoft Store, `C:\Users\you\AppData\Local\Packages\PythonSoftwareFoundation.Python.3.12_...\LocalCache\local-packages\Python312\Scripts`. These two PowerShell lines find the folder and add it to your PATH; then open a new terminal:
+
+      $s = python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))"
+      [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$s", 'User')
+
+  Or by hand: open Start, search "Edit environment variables for your account", select Path, choose Edit, then New, paste the folder from the warning and press OK.
 
 Check with `gw --version`.
 
