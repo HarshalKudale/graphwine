@@ -10,13 +10,25 @@ Status: demo. Languages:
 
 ## Install and set up a repo
 
-Once per machine (Python 3.9+; the repo is private, so git needs GitHub access, for example `gh auth setup-git` or an SSH key):
+Once per machine (Python 3.9+ and git; use `python` instead of `python3` on Windows):
 
-    pipx install "git+https://github.com/HarshalKudale/graphwine"
-    # or, without pipx:  python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"
+    python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"
     gw skill install          # adds the /graphwine skill to Claude Code
 
-To update later: `pipx upgrade graphwine` (or the pip command again with `--upgrade --force-reinstall`).
+To update later, run the same pip command with `--upgrade --force-reinstall` added.
+
+If pip refuses with "externally-managed-environment" (Homebrew Python, Debian, Ubuntu), install into a virtual environment and put its `bin` folder on PATH:
+`python3 -m venv ~/.graphwine-venv && ~/.graphwine-venv/bin/pip install "git+https://github.com/HarshalKudale/graphwine"`, then add `~/.graphwine-venv/bin` to PATH as below.
+
+### If gw is not found
+
+pip installs `gw` into a scripts folder and warns when that folder is not on PATH ("The script gw is installed in '...' which is not on PATH"). graphwine works without it, as `python3 -m graphwine ...` (for example `python3 -m graphwine skill install`), but the git hooks and Claude Code hooks call `gw`, so add the folder the warning names to PATH:
+
+- macOS and Linux: the folder is usually `~/.local/bin` (Linux) or `~/Library/Python/3.X/bin` (macOS). Add it to your shell profile, then open a new terminal:
+  `echo 'export PATH="$PATH:FOLDER"' >> ~/.zshrc` (or `~/.bashrc` for bash), with FOLDER replaced by the folder from the warning.
+- Windows: the folder looks like `C:\Users\you\AppData\Roaming\Python\Python312\Scripts`. Open Start, search "Edit environment variables for your account", select Path, choose Edit, then New, paste the folder and press OK. Open a new terminal.
+
+Check with `gw --version`.
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
 - finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
@@ -27,6 +39,17 @@ Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (
 
 `gw setup --remove` takes all of that out again (the index folders stay). To index by hand: `gw index path/to/service --lib path/to/shared-lib`.
 ripgrep (`rg`) is needed for `gw grep`, `gw uses` and the callers cross-check; gw warns when it is missing.
+
+## Uninstall
+
+1. In each repo where you ran setup: `gw setup --remove`. It takes out the CLAUDE.md block, the Claude Code hooks and the git hooks.
+2. `gw skill remove` takes out the /graphwine skill. If you ever ran `gw hook install --scope user`, also run `gw hook remove --scope user`.
+3. `python3 -m pip uninstall graphwine` (`python -m pip uninstall graphwine` on Windows; if you used the virtual environment, delete `~/.graphwine-venv`).
+4. Delete the index folders by hand. From a repo's root:
+   - macOS and Linux: `find . -type d -name .graphwine -prune -exec rm -rf {} +`
+   - Windows (PowerShell): `Get-ChildItem -Recurse -Directory -Force -Filter .graphwine | Remove-Item -Recurse -Force`
+
+If `gw` is not on PATH, use `python3 -m graphwine` in its place for steps 1 and 2.
 
 ## How the index stays current
 

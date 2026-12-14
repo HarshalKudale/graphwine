@@ -284,6 +284,23 @@ def keep_local(top, rel):
             fh.write(("" if not old or old.endswith("\n") else "\n") + line + "\n")
 
 
+def drop_local(top, rel):
+    """Undo keep_local: take our line out of .git/info/exclude."""
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    p = r.stdout.strip()
+    if r.returncode != 0 or not p:
+        return
+    p = p if os.path.isabs(p) else os.path.join(top, p)
+    if not os.path.exists(p):
+        return
+    line = "/" + rel.replace(os.sep, "/")
+    old = open(p, encoding="utf8").read()
+    lines = old.splitlines()
+    if line in lines:
+        with open(p, "w", encoding="utf8") as fh:
+            fh.write("".join(x + "\n" for x in lines if x != line))
+
+
 def install_git_hooks(dirs, top, remove=False):
     hd = hooks_dir(top)
     if not hd:
@@ -397,6 +414,7 @@ def unsetup(top):
     except (OSError, ValueError):
         pass
     if git_top(top):
+        drop_local(top, os.path.join(".claude", "settings.local.json"))
         done = install_git_hooks([], top, remove=True)
         out.append("git hooks removed: " + (", ".join(done or []) or "none"))
     out.append("indexes (.graphwine folders) left in place; delete them by hand if you want")
@@ -412,8 +430,10 @@ description: Set up graphwine, a code index that answers where code is, who call
 
 graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer code questions with short `gw` commands instead of grep chains.
 
-1. Check that `gw` is installed: run `gw --help`. If it is missing, stop and tell the user to install it once per machine:
-   `pipx install "git+https://github.com/HarshalKudale/graphwine"` (or `python3 -m pip install --user` with the same address)
+1. Check that `gw` is installed: run `gw --help`. If it is missing, try `python3 -m graphwine --help` (`python -m graphwine --help` on Windows).
+   If that works, graphwine is installed but pip's scripts folder is not on PATH: tell the user to add it (README, "If gw is not found") and stop, because the hooks setup adds need `gw` on PATH.
+   If neither works, stop and tell the user to install it once per machine:
+   `python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"` (`python` instead of `python3` on Windows)
    Don't install it yourself unless they ask.
 2. From the repo root, run `gw setup --dry-run`. It lists the backend services it found and what it will change.
    Check the list against the repo: each entry should be a backend service (its own server or Spring Boot app), not a frontend app or the whole repo when the repo holds several apps. If one is missing or wrong, pass the service folders yourself: `gw setup --dry-run path/one path/two`.
