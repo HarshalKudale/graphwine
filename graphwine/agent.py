@@ -413,7 +413,7 @@ description: Set up graphwine, a code index that answers where code is, who call
 graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer code questions with short `gw` commands instead of grep chains.
 
 1. Check that `gw` is installed: run `gw --help`. If it is missing, stop and tell the user to install it once per machine:
-   `pipx install "git+https://github.com/HarshalKudale/graphwine@agent-setup"` (or `python3 -m pip install --user` with the same address)
+   `pipx install "git+https://github.com/HarshalKudale/graphwine"` (or `python3 -m pip install --user` with the same address)
    Don't install it yourself unless they ask.
 2. From the repo root, run `gw setup --dry-run`. It lists the backend services it found and what it will change.
    Check the list against the repo: each entry should be a backend service (its own server or Spring Boot app), not a frontend app or the whole repo when the repo holds several apps. If one is missing or wrong, pass the service folders yourself: `gw setup --dry-run path/one path/two`.

@@ -12,8 +12,8 @@ Status: demo. Languages:
 
 Once per machine (Python 3.9+; the repo is private, so git needs GitHub access, for example `gh auth setup-git` or an SSH key):
 
-    pipx install "git+https://github.com/HarshalKudale/graphwine@agent-setup"
-    # or, without pipx:  python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine@agent-setup"
+    pipx install "git+https://github.com/HarshalKudale/graphwine"
+    # or, without pipx:  python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"
     gw skill install          # adds the /graphwine skill to Claude Code
 
 To update later: `pipx upgrade graphwine` (or the pip command again with `--upgrade --force-reinstall`).
