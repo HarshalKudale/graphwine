@@ -66,10 +66,34 @@ def entry_for(t, m, class_annots):
         return "tool", f"TOOL {first(an['Tool'].get('name')) or m['name']}"
     if m["name"] == "main" and "static" in m["mods"] and len(m["params"]) == 1:
         return "main", "MAIN"
-    if "Bean" in an:
-        return "bean", f"BEAN {m['name']}"
     if "PostConstruct" in an:
         return "init", "INIT"
+    return None
+
+
+# Spring wiring: the container calls these once while it starts (or stops), to build or configure beans.
+# They are not where a request, message or job starts, so they are not entry points.
+CONFIG_CLASS = {"Configuration", "AutoConfiguration", "TestConfiguration", "SpringBootApplication", "EnableAutoConfiguration",
+                "EnableWebMvc", "EnableWebFlux", "EnableWebSecurity", "EnableWebFluxSecurity", "EnableMethodSecurity",
+                "EnableGlobalMethodSecurity", "EnableCaching", "EnableAsync", "EnableScheduling", "EnableTransactionManagement"}
+CONFIG_SUPER = re.compile(r"(Configurer|ConfigurerAdapter|ConfigurationSupport|Customizer|Aware|PostProcessor|Initializer|"
+                          r"ImportSelector|ImportBeanDefinitionRegistrar|Condition|FactoryBean|DisposableBean)$")
+SETUP_METHODS = {("ConstraintValidator", "initialize")}
+
+
+def config_role(t, m, ext_supers, override):
+    """'bean' for a @Bean factory method, 'config' for Spring wiring the container calls at startup, else None."""
+    if any(a[0] == "Bean" for a in m["annots"]):
+        return "bean"
+    if not override:
+        return None
+    bases = {re.sub(r"[<(].*", "", s).split(".")[-1] for s in ext_supers}
+    if any((b, m["name"]) in SETUP_METHODS for b in bases):
+        return "config"
+    if {a[0] for a in t["annots"]} & CONFIG_CLASS and not any(b.endswith("Filter") for b in bases):
+        return "config"
+    if any(CONFIG_SUPER.search(b) for b in bases):
+        return "config"
     return None
 
 

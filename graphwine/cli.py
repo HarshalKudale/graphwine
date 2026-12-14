@@ -233,9 +233,10 @@ def stats_line(g):
     k = defaultdict(int)
     for v in g.n.values():
         k["acc" if v["sub"] == "acc" else v["kind"]] += 1
-    loose = sum(1 for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] != "acc")
+    loose = sum(1 for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] != "acc" and not v["tags"].get("role"))
+    conf = sum(1 for v in g.n.values() if v["tags"].get("role"))
     return (f"{os.path.basename(g.root)}: {st['files']} files, {st['types']} types, {k['entry']} entries, "
-            f"{k['fn']} fns ({loose} loose, {k['acc']} accessors hidden), {k['ext']} externals, {k['test']} tests, "
+            f"{k['fn']} fns ({loose} loose, " + (f"{conf} Spring config, " if conf else "") + f"{k['acc']} accessors hidden), {k['ext']} externals, {k['test']} tests, "
             f"{sum(len(v) for v in g.out.values())} edges")
 
 
@@ -307,6 +308,9 @@ def card(g, i, full=False):
         lines.append("  throws: " + ", ".join(v["tags"]["throws"]))
     if v["tags"].get("inherited"):
         lines.append("  inherited from: " + ", ".join(v["tags"]["inherited"]))
+    if v["tags"].get("role"):
+        lines.append("  Spring " + ("@Bean factory" if v["tags"]["role"] == "bean" else "configuration") +
+                     ": the container calls it once at startup (not an entry point)")
     return "\n".join(lines)
 
 
@@ -765,8 +769,8 @@ def cmd_trace(args):
         x = g.n[k]
         if x["kind"] == "ext":
             ext[KTAG.get(x["sub"], "ext")].add(x["name"] if x["sub"] == "db" else x["label"].split(" ", 1)[-1])
-        elif x["kind"] == "entry" and x["label"].startswith("BEAN") and k != i:
-            ext["beans"].add(x["label"][5:])
+        elif x["tags"].get("role") == "bean" and k != i:
+            ext["beans"].add(x["name"])
     if ext:
         lines.append("reaches " + "; ".join(f"{t}: {', '.join(sorted(v))}" for t, v in sorted(ext.items())))
     emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()]}, "\n".join(lines))
@@ -1007,7 +1011,7 @@ def look_ts_exts():
 
 def cmd_loose(args):
     g = load(args)
-    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",)
+    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",) and not v["tags"].get("role")
           and not (v["sub"] == "ctor" and v["file"].endswith(look_ts_exts()))]  # TS constructors: DI or `new` the graph sees
     ls.sort(key=lambda v: (v["file"], v["line"]))
     shown, more = cap(ls, args, 30)

@@ -15,7 +15,7 @@ from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "24"  # extractor output version; a change re-parses every file
+XV = "25"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -863,9 +863,18 @@ class Graph(TSMixin):
                     self.entry[key] = e
                 continue
             e = spring.entry_for(t, m, t["annots"])
-            if e is None and "Override" in n["tags"] and not callers[key] and not self.lookup_super_in_project(t, m) \
+            override = "Override" in n["tags"]
+            ext = self.all_ext_supers(t["fqn"]) if override or m["name"] in ("run", "afterPropertiesSet") else set()
+            if e is None and m["name"] == "run" and {"CommandLineRunner", "ApplicationRunner"} & ext:
+                e = ("init", "RUNNER")
+            if e is None and m["name"] == "afterPropertiesSet" and "InitializingBean" in ext:
+                e = ("init", "INIT")   # same as @PostConstruct: startup work that may read tables or call out
+            if e is None:
+                n["role"] = spring.config_role(t, m, ext, override)
+                if n["role"]:
+                    continue   # @Bean factories and Spring wiring: run once at startup, not entry points
+            if e is None and override and not callers[key] and not self.lookup_super_in_project(t, m) \
                     and m["name"] not in ("toString", "equals", "hashCode", "compareTo", "clone", "finalize"):
-                ext = self.all_ext_supers(t["fqn"])
                 if ext:
                     base = sorted(ext)[0]
                     if base.endswith("Filter") or base in ("Filter", "HandlerInterceptor", "AsyncHandlerInterceptor"):
@@ -873,8 +882,6 @@ class Graph(TSMixin):
                         e = ("callback", f"{kind} {t['name']} (every request)")
                     else:
                         e = ("callback", f"CALLBACK {t['name']}.{m['name']} ({base})")
-            if e is None and m["name"] == "run" and {"CommandLineRunner", "ApplicationRunner"} & self.all_ext_supers(t["fqn"]):
-                e = ("init", "RUNNER")
             if e:
                 n["kind"] = "entry"
                 n["label"] = e[1]
@@ -920,7 +927,9 @@ class Graph(TSMixin):
         # a shared module's own main() or a callback that does nothing here is not this service's entry point
         for ek, (kind, _) in list(self.entry.items()):
             n = self.nodes[ek]
-            if n["lib"] and (kind == "main" or (kind == "callback" and not out[ek])):
+            # a one-line override that calls nothing here (isAccountNonLocked() { return true; }) starts no flow
+            if (n["lib"] and (kind == "main" or (kind == "callback" and not out[ek]))) or \
+                    (kind == "callback" and n["label"].startswith("CALLBACK ") and not out[ek] and n["end"] - n["line"] <= 3):
                 del self.entry[ek]
                 n["kind"], n["label"] = "fn", ""
                 for x in reach:
@@ -1066,7 +1075,7 @@ class Graph(TSMixin):
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), **({"rec": recs[k]} if k in recs else {}), "inherited": n.get("inherited", []),
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), **({"rec": recs[k]} if k in recs else {}), **({"role": n["role"]} if n.get("role") else {}), "inherited": n.get("inherited", []),
                                      "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",
