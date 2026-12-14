@@ -85,7 +85,7 @@ def _say(event, text):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 
 
-CMDS = ("`gw find|node|src|ls|callers|trace|impact|path|touches|apis|ext|uses|grep|stack|recursion`")
+CMDS = ("`gw trace|callers|impact|path|touches|apis|ext|entries|find|node|ls|stack|at`")
 
 
 def _where(cwd):
@@ -117,12 +117,12 @@ def hook_run(kind):
     if kind == "session":
         roots, how = _where(cwd)
         if roots and not how:
-            _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: use {CMDS} before grep or reading whole files; "
-                                 "each answer is a few lines (see the graphwine block in CLAUDE.md).")
+            _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: {CMDS} answer call-graph questions (who calls, "
+                                 "what it reaches, what a change affects) in a few lines. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         elif roots:
             rel = ", ".join(_q(os.path.relpath(r, cwd)) for r in roots)
-            _say("SessionStart", f"graphwine indexes in this repo: {rel}. Use {CMDS} with `-C <dir>` (or from inside that folder) "
-                                 "before grep or reading whole files (see the graphwine block in CLAUDE.md).")
+            _say("SessionStart", f"graphwine indexes in this repo: {rel}. {CMDS} with `-C <dir>` (or from inside that folder) answer "
+                                 "call-graph questions. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         return
     tool, ti = data.get("tool_name"), data.get("tool_input") or {}
     if tool == "Grep":
@@ -132,11 +132,12 @@ def hook_run(kind):
         if roots and word:
             n = word.group(1)
             c = _dash_c(roots[0], cwd) if len(roots) == 1 else "-C <service> "
-            _say("PostToolUse", f"graphwine: `gw {c}callers {n}` gives typed callers plus entry points; `gw {c}find {n}` gives signatures.")
+            _say("PostToolUse", f"graphwine (optional): if you need who calls {n} or which endpoints reach it, `gw {c}callers {n}`; "
+                                   f"to place grep hits in functions and endpoints, pipe grep -n output into `gw {c}at`.")
     elif tool == "Read":
         from .cli import find_root
         fp = ti.get("file_path", "")
         root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")) else None
         if root and not ti.get("offset"):
             c = _dash_c(root, cwd)
-            _say("PostToolUse", f"graphwine: `gw {c}ls {os.path.basename(fp)}` lists this file's functions with callers; `gw {c}src <fn>` prints one function.")
+            _say("PostToolUse", f"graphwine (optional): `gw {c}ls {_q(os.path.basename(fp))} --callers` lists this file's functions with their callers.")

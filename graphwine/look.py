@@ -1,28 +1,11 @@
-"""Text-level questions answered in code terms: every hit is tied to the function (and entry points) it lives in."""
-import json
+"""file:line places (from grep, a stack trace or the graph) answered in code terms: the function they sit in and the entry points that reach it.
+graphwine does no text search of its own: agents use their own grep for that."""
 import os
 import re
 from collections import defaultdict
 
 CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-CODE_GLOBS = ["*" + e for e in CODE_EXTS]
-SRC_GLOBS = CODE_GLOBS + ["*.xml", "*.yml", "*.yaml", "*.properties", "*.sql", "*.json", "*.prisma", "*.graphql"]
-# .env files are left out on purpose: they hold secrets, and gw output goes into the agent's context
-
-
-def roots(g):
-    return [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
-
-
-def search(g, pat, globs=None, fixed=False, icase=False, word=False):
-    """Lines matching pat in the service's source files, as (path relative to the service, line, text).
-    Pure Python (see textsearch), so it works with nothing but graphwine installed."""
-    from . import textsearch
-    try:
-        found = textsearch.search(roots(g), pat, globs or SRC_GLOBS, fixed=fixed, icase=icase, word=word)
-    except Exception:
-        return []
-    return [(os.path.relpath(p, g.root), no, t) for p, no, t in found]
+CODE_GLOBS = ["*" + e for e in CODE_EXTS]  # git pathspecs for `gw changed`
 
 
 class Locator:
@@ -243,46 +226,3 @@ def group(g, hits, all_=False, per=2, max_fns=20, skip=None):
     for i in fns:
         eps |= set(g.n[i]["entries"])
     return lines, len(fns), len(cls) + len(files), eps
-
-
-# ---------------- config ----------------
-
-def yaml_keys(path):
-    """Flatten a simple YAML file to dotted keys with line numbers (no dependency)."""
-    out, stack = [], []
-    try:
-        lines = open(path, encoding="utf8", errors="replace").read().splitlines()
-    except OSError:
-        return out
-    for n, raw in enumerate(lines, 1):
-        s = raw.split(" #")[0].rstrip()
-        if not s.strip() or s.lstrip().startswith(("#", "- ", "---")):
-            continue
-        m = re.match(r"^(\s*)([\w.\-\[\]]+)\s*:\s*(.*)$", s)
-        if not m:
-            continue
-        ind = len(m.group(1))
-        while stack and stack[-1][0] >= ind:
-            stack.pop()
-        stack.append((ind, m.group(2)))
-        out.append((".".join(k for _, k in stack), n, m.group(3).strip()))
-    return out
-
-
-def config_defs(g, key):
-    defs = []
-    for r in roots(g):
-        for dp, dn, fn in os.walk(r):
-            dn[:] = [d for d in dn if d not in ("target", ".graphwine", ".git", "node_modules", "build")]
-            for f in fn:
-                p = os.path.join(dp, f)
-                if f.endswith((".yml", ".yaml")):
-                    for k, ln, val in yaml_keys(p):
-                        if k == key or k.startswith(key + "."):
-                            defs.append((os.path.relpath(p, g.root), ln, k, val))
-                elif f.endswith(".properties"):
-                    for ln, s in enumerate(open(p, encoding="utf8", errors="replace"), 1):
-                        m = re.match(r"\s*([\w.\-\[\]]+)\s*[=:]\s*(.*)", s)
-                        if m and (m.group(1) == key or m.group(1).startswith(key + ".")):
-                            defs.append((os.path.relpath(p, g.root), ln, m.group(1), m.group(2).strip()))
-    return defs

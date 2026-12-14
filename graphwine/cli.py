@@ -246,30 +246,106 @@ def cmd_stats(args):
     emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)")
 
 
+_BOUND = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[._/\\\s:#$-]+")
+
+
+def _words_start(name, ql):
+    """Lowercased positions where a word starts in name: after . _ / - : or at a camelCase hump."""
+    starts = {0} | {m.end() for m in _BOUND.finditer(name)}
+    low = name.lower()
+    return any(low.startswith(ql, k) for k in starts)
+
+
+def find_rank(names, q):
+    """How well q names something: 0 exact, 1 exact ignoring case, 2 last part (Class.method -> method, route path),
+    3 prefix, 4 starts at a word or camelCase boundary, 5 anywhere in the name, 6 every word of q in the name. None: no match."""
+    ql = q.lower()
+    toks = q.lower().split()
+    best = None
+    for nm in names:
+        if not nm:
+            continue
+        low = nm.lower()
+        label = re.match(r"^[A-Z][A-Z_]+ ", nm)  # an entry or external label: 'GET /owners', 'REDIS get'
+        last = nm.split(" ", 1)[1] if label else re.split(r"[.#]", nm)[-1]
+        if nm == q:
+            r = 0
+        elif low == ql:
+            r = 1
+        elif last.lower() == ql or low.endswith("." + ql) or (label and last.lower().endswith(ql) and ql.startswith("/")):
+            r = 2
+        elif low.startswith(ql) or last.lower().startswith(ql):
+            r = 3
+        elif _words_start(nm, ql):
+            r = 4
+        elif ql in low:
+            r = 5
+        elif len(toks) > 1 and all(t in low for t in toks):
+            r = 6
+        else:
+            continue
+        best = r if best is None else min(best, r)
+    return best
+
+
+KORDER = {"entry": 0, "class": 1, "fn": 2, "ext": 3, "test": 4}
+
+
 def cmd_find(args):
+    """Search the graph's own names: functions, classes, routes and external systems. Not file contents: that is grep."""
     g = load(args)
     scope = g.in_scope(args.inn)
-    q = " ".join(args.q)
-    hits = []
-    toks = [t for t in re.findall(r"\w+", q) if t]
-    if toks:
-        fq = " ".join(f'"{t}"*' for t in toks)
-        try:
-            rows = g.con.execute("select id, bm25(fts, 0, 4, 2, 1, 1, 2) s from fts where fts match ? order by s limit 200", (fq,)).fetchall()
-            hits = [r[0] for r in rows]
-        except sqlite3.OperationalError:
-            hits = []
-    if not hits:
-        ql = q.lower()
-        hits = [i for i, v in g.n.items() if ql in (v["name"] + " " + v["sig"] + " " + v["summary"]).lower()]
-    hits = [i for i in hits if i in g.n and (args.all or g.n[i]["sub"] != "acc")]
-    if scope:
-        hits = [i for i in hits if g.n[i]["owner"] in scope]
-    if args.kind:
-        hits = [i for i in hits if g.n[i]["kind"] == args.kind or g.n[i]["sub"] == args.kind]
-    shown, more = cap(hits, args, 10)
-    lines = [f"{g.nm(i)}  {g.path(g.n[i]['file'], g.n[i]['line'], short=True)}" + (f"  — {g.n[i]['summary'][:70]}" if g.n[i]["summary"] else "") for i in shown]
-    emit(args, [g.n[i] for i in shown], "\n".join(lines) + ("\n" + more if more else "") if lines else f"nothing matches '{q}'")
+    q = " ".join(args.q).strip()
+    pathish = "/" in q.replace("\\", "/") and not re.match(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY)\s", q, re.I)
+    qp = q.replace("\\", "/").strip("/")
+    want = args.kind
+    found = []  # (is test, rank, kind order, name length, name, is_class, id)
+    if want != "class":
+        for i, v in g.n.items():
+            if v["sub"] == "acc" and not args.all:
+                continue
+            if want and v["kind"] != want and v["sub"] != want:
+                continue
+            if scope and v["owner"] not in scope:
+                continue
+            # a dotted query names Class.method; a bare one names the method, so a class prefix doesn't list every method in it
+            names = [v["name"]] if (re.search(r"[.#]", q) and not pathish) or " " in q else [v["short"]]
+            if v["kind"] in ("entry", "ext"):
+                names.append(v["label"])
+            r = find_rank(names, q)
+            if r is None and pathish and v["kind"] in ("entry", "ext") and qp and qp in v["label"]:
+                r = 5  # a route or URL that holds the path fragment
+            if r is not None:
+                found.append((v["kind"] == "test", r, KORDER.get(v["kind"], 5), len(v["name"]), v["name"], False, i))
+    if not want or want == "class":
+        for cid, c in g.c.items():
+            if scope and cid not in scope:
+                continue
+            r = find_rank([c["name"].split(".")[-1], c["name"], c["fqn"]], q)
+            if r is None and pathish and qp and qp in c["file"].replace("\\", "/"):
+                r = 5  # a class in a folder or file whose path holds the fragment
+            if r is not None:
+                found.append((c["kind"] == "test", r, KORDER["class"], len(c["name"]), c["name"], True, cid))
+    if found:
+        top = min(f[1] for f in found)
+        # loose matches only when nothing matched well: a substring hit never buries an exact one
+        found = [f for f in found if f[1] <= max(top, 4)] if top <= 3 else found
+    found.sort()
+    shown, more = cap(found, args, 10)
+
+    def line(f):
+        if f[5]:
+            c = g.c[f[6]]
+            return f"{c['kind']} {c['name']}  {g.path(c['file'], c['line'], short=True)}  ({c['nfn']} fns)"
+        i = f[6]
+        v = g.n[i]
+        return f"{g.nm(i)}  {g.path(v['file'], v['line'], short=True)}" + (f"  — {v['summary'][:70]}" if v["summary"] else "")
+    data = [dict(g.c[f[6]], container=True) if f[5] else g.n[f[6]] for f in shown]
+    if not found:
+        text = f"nothing in the graph is named like '{q}' (gw find matches function, class, route and external names; use grep for text in files)"
+    else:
+        text = "\n".join(line(f) for f in shown) + ("\n" + more if more else "")
+    emit(args, data, text)
 
 
 def card(g, i, full=False):
@@ -664,42 +740,28 @@ def tree(g, i, side, depth, args):
     return lines
 
 
-def text_check(g, i):
-    """Text hits of the name that the graph did not account for: calls it could not type."""
+def unresolved_calls(g, i):
+    """Calls the parser saw with this function's name and argument count that the graph could not tie to a type
+    (receiver type unknown, raw types, reflection-ish code). From the index, not a text search: use grep for text."""
     v = g.n[i]
-    name = v["short"] if v["sub"] != "ctor" else v["name"].split(".")[-2]
-    if not name.isidentifier():
+    if v["sub"] == "ctor" or not v["short"].isidentifier():
         return None
-    pat = rf"\bnew\s+{name}\s*[(<]" if v["sub"] == "ctor" else rf"(\.|^|[^\w.]){name}\s*\(|::{name}\b"
-    from .look import CODE_GLOBS
-    found = look.search(g, pat, CODE_GLOBS)
-    known = set()
-    for x in g.n.values():
-        if x["short"] == v["short"] and x["file"]:
-            known.add((x["file"], x["line"]))
-            for e in g.out[x["id"]]:
-                pass
-    same = {x["id"] for x in g.n.values() if x["short"] == v["short"]}
-    for x in same:
-        for e in g.inn[x]:
-            s = g.n[e["src"]]
-            known.add((s["file"], e["line"]))
     try:
-        sites = {(r[0], r[1]) for r in g.con.execute("select file, line from sites where name=?", (name,))}
+        rows = g.con.execute("select file, line, argc from sites where name=? and tgt='?'", (v["short"],)).fetchall()
     except sqlite3.OperationalError:
-        sites = set()
-    decl = re.compile(rf"^\s*(@\w+(\([^)]*\))?\s+)*([\w.<>\[\],?]+\s+)+{name}\s*\([^)]*\)?\s*(throws\s+[\w., ]+)?\s*[;{{]?\s*$"
-                      rf"|^\s*((export|default|public|private|protected|static|async|readonly|abstract|override|function|get|set)\s+)*\*?\s*{name}\s*(<[^>]*>)?\s*\(")
-    extra = []
-    for rel, no, text in found:
-        if (rel, no) in sites or decl.match(text):
-            continue  # resolved to another function with this name, or a declaration
-        if (rel, no) in known or any(rel == g.n[x]["file"] and g.n[x]["line"] <= no <= g.n[x]["line"] + 2 for x in same):
+        return None
+    n = len(v["params"])
+    ts = v["file"].endswith(look.CODE_EXTS[2:])
+    same = {(x["file"], x["line"]) for x in g.n.values() if x["short"] == v["short"]}
+    out = []
+    for rel, no, argc in sorted(tuple(r) for r in rows):
+        if argc is not None and argc >= 0 and (argc > n if ts else argc != n):
+            continue  # another function with this name: the argument count does not fit
+        if (rel, no) in same:
             continue
-        if re.search(rf"\b(public|private|protected|static|void)\b[^=]*\b{name}\s*\(", text):
-            continue  # a declaration of an unrelated method with the same name
-        extra.append((g.path(rel, no), text.strip()[:80]))
-    return extra
+        t = _filetext(g, rel)
+        out.append((g.path(rel, no), (t[no - 1] if 0 < no <= len(t) else v["short"]).strip()[:80]))
+    return out
 
 
 def g_short(f):
@@ -710,8 +772,8 @@ def text_lines(extra, args):
     if extra is None:
         return []
     if not extra:
-        return ["text search: no other hits"]
-    out = [f"text search: {len(extra)} hit{'s' if len(extra) != 1 else ''} the graph could not tie to this fn (receiver type unknown or another class's {''}method):"]
+        return []
+    out = [f"also {len(extra)} call{'s' if len(extra) != 1 else ''} with this name the graph could not tie to a type (receiver type unknown):"]
     for p, t in extra[: (None if args.all else 5)]:
         f, _, ln = p.rpartition(":")
         out.append(f"  {g_short(f)}:{ln}  {t}")
@@ -726,10 +788,10 @@ def cmd_callers(args):
     lines = [f"callers of {g.nm(i)}" + (f" (depth {args.d})" if args.d > 1 else "")]
     t = tree(g, i, "src", args.d, args)
     lines += t if t else ["  none in the graph"]
-    extra = None if args.no_rg else text_check(g, i)
+    extra = None if args.no_rg else unresolved_calls(g, i)
     lines += text_lines(extra, args)
     emit(args, {"id": i, "callers": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "src", args.d).items() if k != i],
-                "text_unmatched": extra}, "\n".join(lines))
+                "unresolved_calls": extra}, "\n".join(lines))
 
 
 def cmd_callees(args):
@@ -905,10 +967,10 @@ def cmd_impact(args):
     if tests:
         ts, more = cap(tests, args, 8)
         lines.append("tests: " + ", ".join(g.n[t]["name"] for t in ts) + (f" {more.strip()}" if more else ""))
-    extra = None if args.no_rg or len(ids) > 1 else text_check(g, ids[0])
+    extra = None if args.no_rg or len(ids) > 1 else unresolved_calls(g, ids[0])
     lines += text_lines(extra, args)
     emit(args, {"targets": ids, "fns": fns, "entries": [{"id": k, "label": g.n[k]["label"]} for k in ents],
-                "tests": tests, "text_unmatched": extra}, "\n".join(lines))
+                "tests": tests, "unresolved_calls": extra}, "\n".join(lines))
 
 
 def cmd_tests(args):
@@ -1053,7 +1115,7 @@ def cmd_instructions(args):
     print(agent.instructions(dirs, agent.git_top(dirs[0]) or dirs[0]).rstrip())
 
 
-# ---------------- grep-chain replacements ----------------
+# ---------------- grep companions: places grep found, answered in graph terms ----------------
 
 def _filetext(g, rel, cache={}):
     if rel not in cache:
@@ -1073,185 +1135,52 @@ def _say(args, g, head, hits, data_extra=None, skip=None):
          "\n".join([head] + lines + tail) if hits else head)
 
 
-def cmd_grep(args):
-    """Search code text, answered as the functions (and entry points) the hits are in."""
-    from . import look
+HITLINE = re.compile(r"^(.+?):(\d+)(?::\d+)?(?::(.*))?$")
+
+
+def cmd_at(args):
+    """file:line places (grep -n or rg -n output, or arguments) answered as the functions they sit in and the entry points that reach them."""
     g = load(args)
-    pat = " ".join(args.pattern)
-    globs = look.CODE_GLOBS if args.code else None
-    hits = look.search(g, pat, globs, fixed=args.F, icase=args.i, word=args.w)
-    if args.inn:
-        sc = g.in_scope(args.inn)
-        files = {g.c[c]["file"] for c in sc}
-        hits = [h for h in hits if h[0] in files]
-    if not hits and not args.F and len(pat.split()) >= 4:
-        th = template_hits(g, pat, globs)
-        if th:
-            frs, best = th
-            return _say(args, g, f"no exact hits for '{pat}'; it looks like a message built from a template. "
-                        f"Best match ({len(best)} of {len(frs)} fixed parts found together):", best)
-    _say(args, g, f"{len(hits)} hits for '{pat}'" if hits else f"no hits for '{pat}'", hits)
+    raw = args.places
+    if not raw:
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()
+    files = {}
+    for v in g.n.values():
+        if v["file"]:
+            files[v["file"].replace("\\", "/")] = v["file"]
+    for c in g.c.values():
+        if c["file"]:
+            files[c["file"].replace("\\", "/")] = c["file"]
 
-
-def _variable(tok):
-    t = tok.strip(".,;:!?()[]{}'\"`")
-    return (not t or any(ch.isdigit() for ch in t) or re.search(r"[/\\@#=<>$%]", t) is not None
-            or (len(t) >= 3 and t.isupper()) or re.fullmatch(r"[0-9a-f-]{8,}", t) is not None)
-
-
-def template_hits(g, pat, globs):
-    """A log line or error text that grep can't find verbatim: search its fixed parts and
-    return the place where most of them sit together (template literals, String.format, +)."""
-    from . import look
-    frs, run = [], []
-    for tok in pat.split() + [""]:
-        if tok and not _variable(tok):
-            run.append(tok)
+    def known(p):
+        p = p.replace("\\", "/")
+        rel = os.path.relpath(os.path.abspath(p), g.root).replace("\\", "/") if p else ""
+        if rel in files:
+            return files[rel]
+        if p in files:
+            return files[p]
+        best, bl = None, 0
+        for f in files:
+            if p.endswith("/" + f) or f.endswith("/" + p.lstrip("./")):
+                k = len(f)
+                if k > bl:
+                    best, bl = files[f], k
+        return best or rel
+    hits, bad = [], 0
+    for s_ in raw:
+        m = HITLINE.match(s_.strip())
+        if not m:
+            bad += s_.strip() != ""
             continue
-        f = " ".join(run).strip(" .,;:!?'\"`")
-        if len(run) >= 2 or len(f) >= 10:
-            frs.append(f)
-        run = []
-    if len(frs) < 1:
-        return None
-    by_file = defaultdict(list)
-    for fr in frs:
-        for f, l, t in look.search(g, fr, globs, fixed=True):
-            by_file[f].append((l, fr, t))
-    best, best_n = [], 0
-    for f, hs in by_file.items():
-        hs.sort()
-        for i, (l, _, _) in enumerate(hs):
-            win = [h for h in hs if l <= h[0] <= l + 8]
-            n = len({h[1] for h in win})
-            if n > best_n or (n == best_n and best and len(win) < len(best)):
-                best_n, best = n, [(f, h[0], h[2]) for h in win]
-    if best_n < max(1, min(2, len(frs))):
-        return None
-    seen, out = set(), []
-    for h in best:
-        if (h[0], h[1]) not in seen:
-            seen.add((h[0], h[1])); out.append(h)
-    return frs, out
-
-
-CONST = re.compile(r"^[A-Z][A-Z0-9_]+$")
-
-
-def cmd_uses(args):
-    """Where a type, field, constant or config key is used, grouped by function with entry points."""
-    from . import look
-    g = load(args)
-    x = args.what.strip()
-    if re.match(r"^[a-z][\w\-]*(\.[\w\-\[\]]+)+$", x):
-        return uses_config(args, g, x)
-    if "." in x and x.split(".")[0][:1].isupper():
-        cls, mem = x.rsplit(".", 1)
-        return uses_member(args, g, cls.split(".")[-1], mem)
-    if CONST.match(x):
-        hits = look.search(g, rf"\b{x}\b", look.CODE_GLOBS + ["*.yml", "*.yaml", "*.json"])
-        return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
-    if x[:1].isupper():
-        hits = look.search(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
-        own = {c["file"] for c in g.c.values() if c["name"] == x}
-        hits = [h for h in hits if not h[2].lstrip().startswith(("import ", "package ")) and h[0] not in own]
-        ps = sum(1 for v in g.n.values() if any(re.search(rf"\b{x}\b", p[0]) for p in v["params"]) and v["sub"] != "acc")
-        rs = sum(1 for v in g.n.values() if v["ret"] and re.search(rf"\b{x}\b", v["ret"]) and v["sub"] != "acc")
-        return _say(args, g, f"type {x}: {len(hits)} references, as a parameter of {ps} fns, returned by {rs}", hits)
-    # a field or name that belongs to no class we can tell: fields of that name, then text
-    owners = [c for c in g.c.values() if x in json.loads(c["fields"] or "{}")]
-    if len(owners) == 1:
-        return uses_member(args, g, owners[0]["name"], x)
-    hits = look.search(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
-    _say(args, g, f"{x}: {len(hits)} text uses" + (f" (a field in {len(owners)} classes: pass Class.{x})" if owners else ""), hits)
-
-
-def uses_member(args, g, cls, mem):
-    from . import look
-    cs = [c for c in g.c.values() if c["name"] == cls or c["name"].endswith("." + cls)]
-    files = {c["file"] for c in cs}
-    hits = []
-    seen = set()
-    word = re.compile(rf"\b{re.escape(mem)}\b")
-    decl = re.compile(rf"^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|final|volatile|transient)\s+)*[\w.<>\[\], ?]+\s+{re.escape(mem)}\s*(=|;)"
-                      rf"|^\s*(@[\w.]+(\([^)]*\))?\s*)*((public|private|protected|static|readonly|declare|override|abstract)\s+)*{re.escape(mem)}[?!]?\s*[:;]")
-    for f in files:
-        for n, t in enumerate(_filetext(g, f), 1):
-            if word.search(t) and not decl.match(t) and not t.lstrip().startswith(("*", "//", "/*")):
-                hits.append((f, n, t))
-                seen.add((f, n))
-    # other classes: Cls.MEM, and accessor calls the graph resolved to this class
-    if CONST.match(mem):
-        for h in look.search(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", look.CODE_GLOBS):
-            if (h[0], h[1]) not in seen:
-                hits.append(h)
-                seen.add((h[0], h[1]))
-    from .look import CODE_EXTS
-    if any(f.endswith(CODE_EXTS[2:]) for f in files):  # TS/JS: obj.mem in files that name the class
-        names = {cls}
-        for f, ln, t in look.search(g, rf"\.{re.escape(mem)}\b", look.CODE_GLOBS):
-            if (f, ln) in seen or f in files:
-                continue
-            if any(re.search(rf"\b{re.escape(n)}\b", "\n".join(_filetext(g, f))) for n in names):
-                hits.append((f, ln, t))
-                seen.add((f, ln))
-    cap_ = mem[:1].upper() + mem[1:]
-    acc = {f"get{cap_}", f"set{cap_}", f"is{cap_}"}
-    crit = re.compile(rf"^and{re.escape(cap_)}(IsNull|IsNotNull|EqualTo|NotEqualTo|GreaterThan|GreaterThanOrEqualTo|LessThan|LessThanOrEqualTo|Like|NotLike|In|NotIn|Between|NotBetween)$")
-    rows = g.con.execute("select file, line, name, tgt from sites").fetchall()
-    for f, ln, nm, tgt in rows:
-        tk = g.n[tgt]["key"] if tgt in g.n else (tgt or "")
-        tcls = tk.split("#")[0].split(".")[-1]
-        if (nm in acc and tcls == cls) or (crit.match(nm) and tcls.startswith(cls + "Example")):
-            if (f, ln) not in seen:
-                t = _filetext(g, f)
-                hits.append((f, ln, t[ln - 1] if ln <= len(t) else nm))
-                seen.add((f, ln))
-    hits.sort()
-    via = " (incl. getter/setter calls" + (" and MyBatis criteria" if any(crit.match(h[2].split("(")[0].split(".")[-1].strip()) for h in hits) else "") + ")"
-    _say(args, g, f"{cls}.{mem}: {len(hits)} uses{via if hits else ''}", hits)
-
-
-def uses_config(args, g, key):
-    from . import look
-    defs = look.config_defs(g, key)
-    hits = look.search(g, "${" + key, ["*.java", "*.kt", "*.xml", "*.yml", "*.yaml", "*.properties"], fixed=True)
-    head = [f"config {key}"]
-    for f, ln, k, val in defs[:8]:
-        head.append(f"  defined {g.path(f, ln, short=True)}  {k}: {val[:60]}")
-    if len(defs) > 8:
-        head.append(f"  +{len(defs) - 8} more keys under it")
-    if not defs:
-        head.append("  not defined in any yml/properties file in the index roots")
-    # @Value("${key}") -> the field it fills -> where that field is used
-    fields = []
-    for f, ln, t in hits:
-        if "@Value" in t and f.endswith(".java"):
-            tx = _filetext(g, f)
-            for s in tx[ln - 1: ln + 2]:
-                m = re.search(r"(\w+)\s*(=[^;]*)?;\s*$", s)
-                if m and "@Value" not in s.split(m.group(1))[0][-8:]:
-                    fields.append((f, m.group(1)))
-                    break
-    # @ConfigurationProperties(prefix = "...") binding a prefix of the key
-    parts = key.split(".")
-    for i in range(len(parts) - 1, 0, -1):
-        pre = ".".join(parts[:i])
-        for f, ln, t in look.search(g, rf'prefix\s*=\s*"{re.escape(pre)}"|ConfigurationProperties\(\s*"{re.escape(pre)}"', ["*.java"]):
-            hits.append((f, ln, t))
-            fields.append((f, re.sub(r"[-_](\w)", lambda m: m.group(1).upper(), parts[i])))
-    out = list(hits)
-    seen = {(f, l) for f, l, _ in hits}
-    for f, fld in fields:
-        cls = os.path.basename(f).rsplit(".", 1)[0]
-        head.append(f"  bound to field {cls}.{fld}")
-        w = re.compile(rf"\b{re.escape(fld)}\b")
-        for n, t in enumerate(_filetext(g, f), 1):
-            if w.search(t) and (f, n) not in seen and not t.lstrip().startswith(("*", "//", "/*")) and not re.search(rf"[\w>\]]\s+{re.escape(fld)}\s*(=[^;]*)?;\s*$", t):
-                out.append((f, n, t))
-                seen.add((f, n))
-    out.sort()
-    _say(args, g, "\n".join(head) + ("\nused in:" if out else "\nno code reads it"), out)
+        rel, ln = known(m.group(1)), int(m.group(2))
+        t = m.group(3)
+        if t is None:
+            tx = _filetext(g, rel) if not rel.startswith("..") or os.path.exists(os.path.join(g.root, rel)) else []
+            t = tx[ln - 1] if 0 < ln <= len(tx) else ""
+        hits.append((rel, ln, t))
+    if not hits:
+        fail("no file:line places to look up. Pipe grep -n or rg -n output in, or pass places like Foo.java:120")
+    _say(args, g, f"{len(hits)} place{'s' if len(hits) != 1 else ''}" + (f" ({bad} line{'s' if bad != 1 else ''} without file:line skipped)" if bad else ""), hits)
 
 
 def cmd_apis(args):
@@ -1617,15 +1546,15 @@ def main(argv=None):
 
     ref = lambda p: p.add_argument("ref", help="id, Class.method, method, or entry label like 'GET /owners'")
     depth = lambda d: (lambda p: p.add_argument("-d", type=int, default=d, help="depth"))
-    norg = lambda p: p.add_argument("--no-text", "--no-rg", dest="no_rg", action="store_true", help="skip the text-search cross-check")
+    norg = lambda p: p.add_argument("--no-unresolved", "--no-text", "--no-rg", dest="no_rg", action="store_true", help="skip the calls the graph could not type")
     p = add("index", cmd_index, "build or refresh the index for a service directory")
     p.add_argument("dir", nargs="?", default=".")
     p.add_argument("--lib", action="append", help="extra source dir (shared module); only what the service reaches is kept")
     p.add_argument("--force", action="store_true")
     add("stats", cmd_stats, "size of the graph")
-    p = add("find", cmd_find, "search functions by name, signature or summary", lambda p: p.add_argument("q", nargs="+"),
+    p = add("find", cmd_find, "functions, classes, routes and externals by name (not file contents: use grep)", lambda p: p.add_argument("q", nargs="+"),
             lambda p: p.add_argument("--in", dest="inn", help="class, file or package"),
-            lambda p: p.add_argument("--kind", help="entry|fn|ext|test|db|http|queue"),
+            lambda p: p.add_argument("--kind", help="entry|fn|class|ext|test|db|http|queue"),
             lambda p: p.add_argument("-n", type=int))
     p = add("node", cmd_node, "one card per function: signature, what it does, callers, calls", lambda p: p.add_argument("ref", nargs="+"))
     add("src", cmd_src, "print just this function's source", ref)
@@ -1633,7 +1562,7 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this (cross-checked with a text search)", ref, depth(1), norg)
+    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type", ref, depth(1), norg)
     add("callees", cmd_callees, "what this calls", ref, depth(1))
     add("trace", cmd_trace, "call tree down from an entry point or function", ref, depth(8))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
@@ -1650,13 +1579,8 @@ def main(argv=None):
     add("loose", cmd_loose, "functions no entry point reaches")
     add("recursion", cmd_recursion, "functions that call themselves: what stops them, rough cost, risks",
         lambda p: p.add_argument("text", nargs="?"))
-    p = add("grep", cmd_grep, "search code text; hits come back as the functions and entry points they are in",
-            lambda p: p.add_argument("pattern", nargs="+"), lambda p: p.add_argument("-F", action="store_true", help="fixed string"),
-            lambda p: p.add_argument("-i", action="store_true"), lambda p: p.add_argument("-w", action="store_true"),
-            lambda p: p.add_argument("--code", action="store_true", help="java only, skip xml/yml"),
-            lambda p: p.add_argument("--in", dest="inn", help="class, file or package"))
-    add("uses", cmd_uses, "where a type, Class.field, CONSTANT or config.key is used, by function and entry point",
-        lambda p: p.add_argument("what"))
+    add("at", cmd_at, "map grep -n / rg -n output (piped in) or FILE:LINE places to their functions and entry points",
+        lambda p: p.add_argument("places", nargs="*"))
     add("apis", cmd_apis, "every HTTP API: route, handler, request and response types", lambda p: p.add_argument("q", nargs="*"))
     add("ext", cmd_ext, "every external system called: tables, caches, remote HTTP, queues", lambda p: p.add_argument("q", nargs="*"))
     add("stack", cmd_stack, "map a pasted stack trace (stdin or file) to functions and entry points",

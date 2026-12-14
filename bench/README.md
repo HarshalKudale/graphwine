@@ -1,5 +1,7 @@
 # Benchmark: graphwine vs Graphify vs grep on macrozheng/mall
 
+Note (2026-12-14): these runs used `gw grep` and `gw uses`, which have since been removed. graphwine no longer searches text; agents use their own grep and `gw at` places the hits in the graph.
+
 Codebase: macrozheng/mall, module mall-admin plus mall-common, mall-security and mall-mbg (412 Java files, about 78k lines).
 Every run is a fresh agent with only a shell, its own copy of the code and that tool's agent instructions
 (`agent-snippet-graphwine.md`, and the CLAUDE.md section that `graphify claude install` writes for Graphify 0.9.129).

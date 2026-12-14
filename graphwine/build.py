@@ -15,7 +15,7 @@ from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "25"  # extractor output version; a change re-parses every file
+XV = "27"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -29,7 +29,7 @@ create table if not exists containers(id text primary key, kind text, name text,
   end int, parent text, annots text, ext text, impl text, fields text, pkg text, nfn int);
 create table if not exists entries(id text primary key, kind text, label text, reach int);
 create table if not exists tests(test text, fn text, depth int);
-create table if not exists sites(file text, line int, name text, tgt text);
+create table if not exists sites(file text, line int, name text, tgt text, argc int);
 create index if not exists e_src on edges(src);
 create index if not exists e_dst on edges(dst);
 create index if not exists n_owner on nodes(owner);
@@ -94,7 +94,7 @@ def connect(root):
     con.executescript(SCHEMA)
     for alt in ("alter table edges add column via text", "alter table sites add column tgt text",
                 "alter table edges add column req text", "alter table edges add column off text",
-                "alter table edges add column lines text"):
+                "alter table edges add column lines text", "alter table sites add column argc int"):
         try:
             con.execute(alt)
         except sqlite3.OperationalError:
@@ -581,6 +581,7 @@ class Graph(TSMixin):
                     if base and base[0] == "name" and base[1] in pnames:
                         self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
         self.sites = set()
+        self.unres = set()
         self.gates = defaultdict(list)
         self._ts_sites = []
         self.ts_names = defaultdict(list)
@@ -606,6 +607,13 @@ class Graph(TSMixin):
                         self.gates[(key, self._tgt)].append((frozenset(op.get("_req", ())), frozenset(op.get("_off", ()))))
                 else:
                     self.unresolved += 1
+                    if n["kind"] != "test" and not name.startswith("<") and r and r[0] not in ("none", "this", "super", "new"):
+                        try:
+                            tt, _ = self.typeof(r, t, m)
+                        except Exception:
+                            tt = None
+                        if not tt:  # receiver type unknown: it may be one of ours, so `gw callers` lists it; a typed library call is not
+                            self.unres.add((n["file"], line, name, argc))
                 if done and r[0] in ("none", "this") and self.refl:
                     for hm, hk in self.lookup(t["fqn"], name, argc):
                         for i, lit in self.refl.get(hk, ()):
@@ -1090,6 +1098,9 @@ class Graph(TSMixin):
                          ",".join(str(x) for x in sorted(set(e.get("lines") or ([e["line"]] if e["line"] else []))))))
         con.executemany("insert into sites(file, line, name, tgt) values(?,?,?,?)",
                         [(rel(f), ln, nm, ids.get(tk, tk)) for f, ln, nm, tk in self.sites])
+        typed = {(a, b, c) for a, b, c, _ in self.sites}
+        con.executemany("insert into sites(file, line, name, tgt, argc) values(?,?,?,'?',?)",
+                        [(rel(f), ln, nm, ac) for f, ln, nm, ac in self.unres if (f, ln, nm) not in typed])
         rcount = Counter(e for x in reach for e in reach[x])
         for k, (kind, label) in self.entry.items():
             if k in ids:

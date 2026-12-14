@@ -30,12 +30,12 @@ def instructions(dirs, top):
     return f"""{START}
 ## Code index (graphwine)
 
-This repo has a graphwine index. {where} Use gw instead of grep/find/cat to find code, callers and effects; read a file only at a line gw points to. Answers already include file:line and the entry points (HTTP routes, jobs, event listeners, startup hooks) that reach each hit, and callers are cross-checked with a text search, so don't re-verify. The index refreshes itself on every gw call.
+This repo has a graphwine index. {where} It is a call graph to use alongside your normal tools, not instead of them: keep using grep/rg and reading files for text, strings, config and docs. Reach for gw when the question is about the graph: who calls this, what an endpoint or function reaches (db, cache, HTTP, queues), what a change affects, which entry points lead to a line. Answers include file:line; read the source before you edit. `?` marks an edge the graph guessed. The index refreshes itself on every gw call.
 
-- `gw find TEXT` functions, classes, routes · `gw node FN` signature, summary, callers, calls · `gw src FN` its source · `gw ls CLASS --public` (fields too for DTOs)
-- `gw callers FN -d 3` · `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches · `gw path A B` · `gw impact FN` call sites + affected entry points
-- `gw touches db|redis|http|queue|NAME --writes|--reads` entry points reaching a table, cache or service · `gw apis [text]` all HTTP APIs with their body types · `gw ext [text]` all external systems
-- `gw uses Type|Class.field|CONST|config.key` where it is used · `gw grep TEXT` text search answered per function and entry point · `gw stack "PASTED TRACE"` map a stack trace · `gw changed [git range]` what a diff affects · `gw recursion` recursive functions, what stops them, cost
+- `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches · `gw callers FN -d 3` · `gw impact FN` call sites + affected entry points and tests · `gw path A B`
+- `gw entries` · `gw apis [text]` HTTP APIs with body types · `gw ext [text]` external systems · `gw touches db|redis|http|queue|NAME --writes|--reads` entry points reaching a table, cache or service
+- `gw find NAME` functions, classes, routes by name (not file contents) · `gw node FN` signature, callers, calls · `gw ls CLASS|FILE` · `gw stack "PASTED TRACE"` · `gw changed [git range]` · `gw recursion`
+- `grep -rn TEXT <dir> | gw at` maps your grep or rg hits to the functions and entry points they sit in
 Marks: `↻` a call to itself, `(if)` conditional, `⇒` interface dispatch, `(via X)` call made through helper X, `EVENT x` an emitted event reaching its listener.
 {END}
 """
@@ -367,6 +367,12 @@ def setup(dirs, args):
         out.append(f"CLAUDE.md {write_block(os.path.join(top, 'CLAUDE.md'), block)}")
         if os.path.exists(os.path.join(top, "AGENTS.md")):
             out.append(f"AGENTS.md {write_block(os.path.join(top, 'AGENTS.md'), block)}")
+    for scope in ("user", "project"):  # an older /graphwine skill: bring its text up to date with this version
+        sp = skill_path(scope, base=top)
+        if os.path.exists(sp) and open(sp, encoding="utf8").read() != SKILL:
+            with open(sp, "w", encoding="utf8") as fh:
+                fh.write(SKILL)
+            out.append(f"updated the /graphwine skill at {sp}")
     if not args.no_hook:
         out.append(hook.run("install", "project", base=top))
         if git_top(top):
@@ -421,7 +427,7 @@ description: Set up graphwine, a code index that answers where code is, who call
 
 # Set up graphwine in this repo
 
-graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer code questions with short `gw` commands instead of grep chains.
+graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer call-graph questions (who calls this, what an endpoint reaches, what a change affects) in a few lines. It works next to grep, not instead of it.
 
 1. Check that `gw` is installed: run `gw --help`. If it is missing, try `python3 -m graphwine --help` (`python -m graphwine --help` on Windows).
    If that works, graphwine is installed but pip's scripts folder is not on PATH: tell the user to add it (README, "If gw is not found") and stop, because the hooks setup adds need `gw` on PATH.

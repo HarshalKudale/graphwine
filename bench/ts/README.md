@@ -1,5 +1,7 @@
 # TypeScript benchmark: ghostfolio API
 
+Note (2026-12-14): these runs used `gw grep` and `gw uses`, which have since been removed. graphwine no longer searches text; agents use their own grep and `gw at` places the hits in the graph.
+
 Project: ghostfolio `apps/api` + `libs/common` (NestJS, Prisma, Bull, Redis), 696 .ts files, about 87k lines.
 Method, same as the Java run: one fresh agent per question per arm, the same prompt template and questions
 (`questions.md`), answers checked by hand against `ground-truth.md`. Tokens are the agent's total minus a

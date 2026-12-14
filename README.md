@@ -2,7 +2,7 @@
 
 A 2D map of every function in a service, linked by call stacks, for agents and people.
 graphwine walks every call chain from every entry point (HTTP routes, listeners, jobs, beans, main) and merges them into one graph, the "vine".
-Agents query it with short commands and get answers of a few hundred tokens with file and line, instead of grepping and opening whole files.
+It sits next to grep, not in place of it. Agents keep using their own grep or rg for text; graphwine answers the graph questions grep needs several hops for: who calls this, what an endpoint reaches, what a change affects, which entry points lead to a line. Answers are a few hundred tokens with file and line.
 
 Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS).
@@ -43,7 +43,7 @@ Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (
 - adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background (skipped when the repo's hooks folder is committed and shared, such as a `.githooks` folder set as `core.hooksPath`).
 
 `gw setup --remove` takes all of that out again (the index folders stay). To index by hand: `gw index path/to/service --lib path/to/shared-lib`.
-graphwine needs only Python and the packages pip installs with it. `gw grep`, `gw uses` and the callers cross-check search the code in plain Python, so there is no ripgrep or other tool to install.
+graphwine needs only Python and the packages pip installs with it. It has no text search of its own: `gw find` looks only at the graph's names (functions, classes, routes, externals), and for text in files you use grep or rg as usual. To see where grep hits sit in the graph, pipe them in: `grep -rn TEXT src | gw at`.
 
 ## Uninstall
 
@@ -63,11 +63,11 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
 
 ## Commands
 
-    gw find TEXT              functions, classes, routes
+    gw find NAME              functions, classes, routes and externals by name (exact, then prefix; not file contents)
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN                 just that function's source
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
-    gw callers FN -d 3        callers up to entry points, cross-checked with a text search
+    gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls
     gw impact FN              entry points, paths and tests a change touches
     gw path A B               shortest call path
@@ -76,8 +76,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw touches db|redis|http|NAME   endpoints reaching a table, mapper or cache (--writes --reads)
     gw apis [text]            every HTTP API, with handler and body type
     gw ext                    every external system: databases, caches, HTTP clients, queues
-    gw uses THING             where a type, field, constant or config key is used, with call sites and endpoints
-    gw grep TEXT              text search answered per function and entry point
+    grep -rn TEXT . | gw at   the functions and entry points your grep or rg hits sit in (or gw at FILE:LINE ...)
     gw stack "TRACE"          map a pasted stack trace to code, conditions, catches and endpoints
     gw recursion [text]       recursive functions and call cycles: what stops each one, rough cost, risks
     gw entries, gw loose, gw changed [git range]
@@ -98,4 +97,4 @@ See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 quest
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
 Known gaps: Python is not supported yet; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
-the text cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.
+the unresolved-calls list under `gw callers` is noisy for common method names such as get; RedisTemplate setup calls are counted as Redis operations.
