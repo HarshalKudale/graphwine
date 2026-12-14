@@ -9,12 +9,13 @@
 --bg:light-dark(#ffffff,#04140d);--ink:light-dark(#0b0f0d,#e8f3ee);--mut:light-dark(#4d5a54,#9fb5aa);
 --em:#00a86b;--emd:light-dark(#007a4e,#2fd08f);--pk:light-dark(#ffd6e0,#4a2430);--pki:light-dark(#7a1f3a,#ffc2d1);
 --hot:light-dark(#d4145a,#ff5c93);--line:light-dark(#dfe6e2,#1d3a2e);--card:light-dark(#f4f8f6,#0a2219);--node:light-dark(#ffffff,#0d2a1f);
+--edge:light-dark(#8a9a93,#5f7a6e);
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overflow:hidden}
 button,select,input{font:inherit;color:inherit}
-button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible,canvas:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
 code,pre{font-family:var(--mono);font-size:12.5px}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
 .logo{font-weight:800;color:var(--emd);font-size:18px;margin-right:4px}
@@ -24,46 +25,35 @@ select{min-height:38px;padding:4px 8px;border:1px solid var(--line);border-radiu
 .tabs button[aria-pressed=true]{background:var(--em);border-color:var(--em);color:#04140d;font-weight:700}
 .srch{flex:1 1 240px;position:relative}
 .srch input{width:100%;min-height:38px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
-.res{position:absolute;left:0;right:0;top:42px;background:var(--bg);border:1px solid var(--line);border-radius:8px;z-index:9;display:none;max-height:340px;overflow:auto;box-shadow:0 12px 30px -16px rgba(0,0,0,.4)}
+.res{position:absolute;left:0;right:0;top:42px;background:var(--bg);border:1px solid var(--line);border-radius:8px;z-index:9;display:none;max-height:380px;overflow:auto;box-shadow:0 12px 30px -16px rgba(0,0,0,.4)}
 .res button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 12px;cursor:pointer}
 .res button:hover,.res button:focus-visible{background:var(--card)}
 .res small{color:var(--mut);display:block;font-family:var(--mono);font-size:12px}
+.res .hd{padding:6px 12px 2px;font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
 .stats{font-size:13px;color:var(--mut)}
-.opts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);font-size:14px;color:var(--mut);min-height:48px}
-.opts label{display:flex;gap:6px;align-items:center}
-.zoom{margin-left:auto;display:flex;gap:4px}
+.opts{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);font-size:14px;color:var(--mut);min-height:48px}
+.opts label{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.opts .grp{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.opts b{color:var(--ink);font-weight:600}
+.sbtn{border:1px solid var(--line);border-radius:8px;background:var(--bg);min-height:32px;padding:2px 10px;cursor:pointer}
+.zoom{margin-left:auto;display:flex;gap:4px;align-items:center}
 .zoom button{min-width:38px;min-height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
 .main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:0}
 @media(max-width:900px){.main{grid-template-columns:minmax(0,1fr);grid-template-rows:60% 40%}}
-.canvas{overflow:auto;background:radial-gradient(circle,var(--line) 1px,transparent 1.4px) 0 0/22px 22px,var(--bg);border-right:1px solid var(--line);cursor:grab}
+.canvas{position:relative;overflow:hidden;background:var(--bg);border-right:1px solid var(--line);cursor:grab;touch-action:none}
 .canvas.drag{cursor:grabbing}
-svg{display:block}
-.n rect{fill:var(--node);stroke:var(--line);stroke-width:1.2}
-.n.entry rect{fill:var(--em);stroke:var(--em)}
-.n.ext rect{fill:var(--pk);stroke:var(--pk)}
-.n.loose rect{stroke-dasharray:4 3}
-.n text{font:500 12px var(--mono);fill:var(--ink);pointer-events:none}
-.n .t2{font:400 10.5px var(--mono);fill:var(--mut)}
-.n.entry text,.n.entry .t2{fill:#04140d}
-.n.ext text,.n.ext .t2{fill:var(--pki)}
-.n{cursor:pointer;transition:opacity .15s}
-.n.shared rect{stroke-width:2.6;stroke:var(--emd)}
-.n.ext.shared rect{stroke:var(--pki)}
-.n.sel rect{stroke:var(--hot);stroke-width:3.5}
-.n.hl rect{stroke:var(--hot);stroke-width:2.4}
-.n.dim,.e.dim{opacity:.1}
-.e{fill:none;stroke:var(--mut);stroke-width:1.2;opacity:.5}
-.e.dispatch{stroke-dasharray:5 4}
-.e.db,.e.http,.e.queue{stroke:var(--pki)}
-.e.hl{stroke:var(--hot);stroke-width:2.4;opacity:1}
-.grp{font:700 13px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;fill:var(--mut)}
+.canvas canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:12px var(--mono);max-width:460px;overflow-wrap:anywhere;box-shadow:0 8px 20px -12px rgba(0,0,0,.5);display:none;z-index:5}
+.shown{position:absolute;left:10px;bottom:8px;font-size:12.5px;color:var(--mut);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px 8px;pointer-events:none}
 .side{overflow:auto;padding:14px 16px;font-size:14px}
 .side h3{font:700 15px var(--mono);overflow-wrap:anywhere;margin:0 0 6px}
 .side h4{font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:14px 0 4px}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .chip{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--card);margin:0 4px 4px 0}
 .chip.entry{background:var(--em);color:#04140d}.chip.ext{background:var(--pk);color:var(--pki)}
 .kv{display:grid;grid-template-columns:70px minmax(0,1fr);gap:3px 10px;margin:8px 0}
 .kv b{color:var(--mut);font-weight:500}
+.kv code,.kv span{overflow-wrap:anywhere}
 .lst{list-style:none;margin:0;padding:0}
 .lst li{margin:2px 0}
 .lnk{border:0;background:none;padding:2px 0;color:var(--emd);cursor:pointer;text-align:left;font:500 13px var(--mono);overflow-wrap:anywhere}
@@ -73,11 +63,13 @@ pre.src{background:var(--card);border:1px solid var(--line);border-radius:8px;pa
 .cli{border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--card);font-size:13px}
 .cli code{flex:1;overflow-x:auto;white-space:nowrap}
 .cli button{border:1px solid var(--line);border-radius:8px;background:var(--bg);min-height:32px;padding:2px 10px;cursor:pointer}
-.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--mut);padding:0 12px 8px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--mut);padding:4px 12px 6px}
 .legend span::before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;border:1px solid var(--line);background:var(--node)}
 .legend .l1::before{background:var(--em);border-color:var(--em)}.legend .l2::before{background:var(--pk);border-color:var(--pk)}
 .legend .l3::before{border:2.6px solid var(--emd)}.legend .l4::before{border:1px dashed var(--mut)}
+.legend .hint::before{display:none}
 .empty{color:var(--mut)}
+.probe{position:absolute;width:0;height:0;overflow:hidden}
 </style>
 </head>
 <body>
@@ -85,178 +77,344 @@ pre.src{background:var(--card);border:1px solid var(--line);border-radius:8px;pa
  <span class="logo">graphwine</span>
  <select id="svc" aria-label="Service"></select>
  <div class="tabs" role="group" aria-label="View">
-  <button data-v="vine" aria-pressed="true">Vine</button><button data-v="trace" aria-pressed="false">Trace</button><button data-v="path" aria-pressed="false">Path</button><button data-v="impact" aria-pressed="false">Impact</button>
+  <button data-v="map" aria-pressed="true">Map</button><button data-v="trace" aria-pressed="false">Trace</button><button data-v="path" aria-pressed="false">Path</button><button data-v="impact" aria-pressed="false">Impact</button><button data-v="class" aria-pressed="false">Class</button>
  </div>
  <div class="srch"><input id="q" type="search" placeholder="Search functions, classes, routes. Try in:OwnerResource" aria-label="Search" autocomplete="off"><div class="res" id="res" role="listbox"></div></div>
  <span class="stats" id="stats"></span>
 </div>
 <div class="opts" id="opts"></div>
-<div class="legend"><span class="l1">Entry point</span><span>Function</span><span class="l2">External: database, HTTP, queue, LLM</span><span class="l3">Shared by 2+ entry points</span><span class="l4">Loose: no entry point reaches it</span></div>
+<div class="legend"><span class="l1">Entry point</span><span>Function</span><span class="l2">External: database, HTTP, queue, LLM</span><span class="l3">Shared by 2+ entry points</span><span class="l4">Loose: no entry point reaches it</span><span class="hint">Scroll or drag to move · Ctrl+scroll, pinch or double-click to zoom</span></div>
 <div class="main">
- <div class="canvas" id="canvas"><svg id="g" role="img" aria-label="Call graph"></svg></div>
+ <div class="canvas" id="canvas"><canvas id="cv" tabindex="0" role="img" aria-label="Call graph. Use the search box or the side panel to pick functions; arrow keys move, plus and minus zoom, 0 fits."></canvas><div class="tip" id="tip"></div><div class="shown" id="shown"></div></div>
  <aside class="side" id="side"></aside>
 </div>
 <div class="cli"><span class="mut">Same question for an agent:</span><code id="cmd"></code><button id="copy">Copy</button></div>
+<div class="probe" id="probe"></div>
 <script>
 const DATA=/*GW_DATA*/null;
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const W=210,H=44,GX=262,GY=58,PAD=40;
-let S,by,out,inn,st={v:"vine",sel:null,cls:null,entry:null,from:null,to:null,imp:null,loose:true},zoom=1;
+const W=210,H=44,GX=262,GY=58,PAD=40,TOP=PAD+20;
+const ETYPES={http:"HTTP routes",queue:"Queue listeners",sched:"Scheduled jobs",event:"Event listeners",callback:"Framework callbacks",init:"Startup runners",bean:"Beans",main:"main()",cli:"CLI commands",ws:"WebSockets",rpc:"RPC",job:"Jobs"};
+const K_FN=0,K_ENTRY=1,K_EXT=2;
+// ---------- the graph as typed arrays, built once per service ----------
+let S,NN,ID,IDX,X,Y,GXc,GYc,KIND,BASE,LOOSE,SHARED,ENT,ES,ED,EK,EX0,EY0,EX1,EY1,OUTS,OUTE,INS,INE,CELL,ETY,txt1,txt2,MONO;
+let vis=new Uint8Array(0),VN=new Int32Array(0),VE=new Int32Array(0),pathE=null,hlN=null;
+let st={v:"map",sel:-1,types:null,ext:true,loose:true,entry:-1,from:-1,to:-1,imp:-1,cls:null,pin:-1,gaps:false};
+const cam={s:1,x:0,y:0};let dirty=false,cw=0,ch=0,dpr=1;
+const cv=$("#cv"),ctx=cv.getContext("2d",{alpha:false}),box=$("#canvas");
+let C={};
+function colors(){const p=$("#probe"),r={};for(const k of["bg","ink","mut","em","emd","pk","pki","hot","line","card","node","edge"]){p.style.color=`var(--${k})`;r[k]=getComputedStyle(p).color}C=r;MONO=getComputedStyle(document.body).getPropertyValue("--mono");dirty=true;frame()}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",colors);
 
-function load(i){
- S=DATA.services[i];by={};out={};inn={};
- S.nodes.forEach(n=>{by[n.id]=n;out[n.id]=[];inn[n.id]=[]});
- S.edges.forEach(e=>{const o={s:e[0],d:e[1],k:e[2],line:e[3],conf:e[4],cond:e[5]};out[e[0]].push(o);inn[e[1]].push(o)});
+function load(si){
+ S=DATA.services[si];const ns=S.nodes;NN=ns.length;IDX=new Map();ID=new Array(NN);
+ X=new Float64Array(NN);Y=new Float64Array(NN);KIND=new Uint8Array(NN);BASE=new Uint8Array(NN);LOOSE=new Uint8Array(NN);SHARED=new Uint8Array(NN);
+ ETY=new Array(NN);txt1=new Array(NN);txt2=new Array(NN);CELL=new Map();
+ ns.forEach((n,k)=>{IDX.set(n.id,k);ID[k]=n.id});
  S.cbyid={};S.containers.forEach(c=>S.cbyid[c.id]=c);
- const k={entry:0,fn:0,ext:0};S.nodes.forEach(n=>{if(k[n.kind]!=null)k[n.kind]++});
- $("#stats").textContent=`${S.stats.files} files · ${k.entry} entries · ${k.fn} fns · ${k.ext} externals · ${S.edges.length} edges · indexed in ${S.stats.build_ms} ms`;
- const ents=S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>reach(b.id,"down").size-reach(a.id,"down").size);
- const big=ents[0]?.id;
- st={v:st.v,sel:null,cls:null,entry:big,from:big,to:null,imp:null,loose:st.loose};
- const r=big?[...reach(big,"down").keys()]:[];
- const far=r.filter(k=>by[k].kind=="ext").pop()||r.pop();st.to=far;
- const shared=S.nodes.filter(n=>n.kind!="entry"&&vis(n)).sort((a,b)=>b.entries.length-a.entries.length)[0];st.imp=shared?.id||S.nodes[0]?.id;
- render();
+ const typeCount={};
+ ns.forEach((n,k)=>{
+  KIND[k]=n.kind=="entry"?K_ENTRY:n.kind=="ext"?K_EXT:n.kind=="fn"?K_FN:3;
+  BASE[k]=n.kind!="test"&&n.layer>=0?1:0;
+  LOOSE[k]=n.kind=="fn"&&!n.entries.length?1:0;SHARED[k]=n.entries.length>1&&n.kind!="entry"?1:0;
+  if(n.kind=="entry"){const t=n.etype||"other";ETY[k]=t;typeCount[t]=(typeCount[t]||0)+1}
+ });
+ S.typeCount=typeCount;
+ ENT=ns.map(n=>Int32Array.from(n.entries.map(e=>IDX.get(e)??-1).filter(x=>x>=0)));
+ // edges and adjacency (compressed rows: OUTE[OUTS[i]..OUTS[i+1]) are i's outgoing edges)
+ const m=S.edges.length;ES=new Int32Array(m);ED=new Int32Array(m);EK=new Uint8Array(m);
+ const oc=new Int32Array(NN+1),ic=new Int32Array(NN+1);
+ S.edges.forEach((e,j)=>{const a=IDX.get(e[0]),b=IDX.get(e[1]);ES[j]=a;ED[j]=b;EK[j]=e[2]=="dispatch"?1:(e[2]=="db"||e[2]=="http"||e[2]=="queue")?2:0;oc[a+1]++;ic[b+1]++});
+ for(let k=0;k<NN;k++){oc[k+1]+=oc[k];ic[k+1]+=ic[k]}
+ OUTS=oc;INS=ic;OUTE=new Int32Array(m);INE=new Int32Array(m);
+ const of=oc.slice(),inf=ic.slice();
+ for(let j=0;j<m;j++){OUTE[of[ES[j]]++]=j;INE[inf[ED[j]]++]=j}
+ EX0=new Float64Array(m);EY0=new Float64Array(m);EX1=new Float64Array(m);EY1=new Float64Array(m);GXc=new Int32Array(NN);GYc=new Int32Array(NN);
+ const k={entry:0,fn:0,ext:0};ns.forEach(n=>{if(k[n.kind]!=null)k[n.kind]++});
+ $("#stats").textContent=`${S.stats.files} files · ${k.entry} entries · ${k.fn} fns · ${k.ext} externals · ${m} edges · indexed in ${S.stats.build_ms} ms`;
+ // the busiest entry point: the one the most functions are reached from (one pass, no searches)
+ const reachCount=new Int32Array(NN);for(const e of ENT)for(const x of e)reachCount[x]++;
+ let big=-1;for(let j=0;j<NN;j++)if(KIND[j]==K_ENTRY&&(big<0||reachCount[j]>reachCount[big]))big=j;
+ // filters saved for this service
+ let saved={};try{saved=JSON.parse(localStorage.getItem("gw:"+S.name)||"{}")}catch(e){}
+ st={v:st.v,sel:-1,types:new Set((saved.types||Object.keys(typeCount)).filter(t=>t in typeCount)),ext:saved.ext??true,loose:saved.loose??true,entry:big,from:big,to:-1,imp:-1,cls:null,pin:-1,gaps:!!saved.gaps};
+ if(big>=0){const r=down(big);let far=-1;for(let j=0;j<NN;j++)if(r[j]&&j!=big&&(far<0||KIND[j]==K_EXT&&KIND[far]!=K_EXT||(KIND[j]==KIND[far]&&r[j]>r[far])))far=j;st.to=far}
+ let sh=-1;for(let j=0;j<NN;j++)if(BASE[j]&&KIND[j]!=K_ENTRY&&(sh<0||ENT[j].length>ENT[sh].length))sh=j;st.imp=sh;
+ for(let j=0;j<NN;j++){const n=ns[j],own=S.cbyid[n.owner];
+  txt1[j]=trunc(n.kind=="ext"||n.kind=="entry"?n.label:n.short,26);
+  txt2[j]=trunc(n.kind=="entry"?n.name:n.kind=="ext"?({db:"database",cache:"Redis",http:"HTTP call",queue:"queue",llm:"LLM"}[n.sub]||"external"):(own?own.name:"")+(n.entries.length>1?` · ${n.entries.length} entries`:""),30)}
+ searchIndex();
+ if(st.v=="class"){let bc=null;for(const c of S.containers)if(c.kind!="test"&&(!bc||c.nfn>bc.nfn))bc=c;st.cls=bc?.id||null}
+ setView(st.v);
 }
-const vis=n=>n.kind!="test"&&n.layer>=0;
-function reach(id,side,lim){const seen=new Map([[id,0]]),q=[id];while(q.length){const x=q.shift();const d=seen.get(x);if(lim&&d>=lim)continue;for(const e of(side=="up"?inn[x]:out[x])){const y=side=="up"?e.s:e.d;if(!seen.has(y)&&by[y].kind!="test"){seen.set(y,d+1);q.push(y)}}}return seen}
-function sp(a,b){const prev=new Map([[a,null]]),q=[a];while(q.length){const x=q.shift();if(x==b)break;for(const e of out[x]){if(!prev.has(e.d)){prev.set(e.d,x);q.push(e.d)}}}if(!prev.has(b))return null;const p=[b];while(p[0]!=a)p.unshift(prev.get(p[0]));return p}
+function trunc(s,k){s=String(s??"");return s.length>k?s.slice(0,k-1)+"…":s}
 function label(n){return n.kind=="ext"?n.label:n.name}
-function trunc(s,k){return s.length>k?s.slice(0,k-1)+"…":s}
-function focusSet(){
- if(st.v=="trace"&&st.entry)return new Set(reach(st.entry,"down").keys());
- if(st.v=="impact"&&st.imp)return new Set(reach(st.imp,"up").keys());
- if(st.v=="path"&&st.from&&st.to){const p=sp(st.from,st.to);return p?new Set(p):new Set([st.from,st.to])}
- return null;
+// breadth-first walks over the adjacency arrays; returns depth+1 per reached node (0 = not reached)
+function walk(i,upward,lim){const seen=new Int32Array(NN),q=new Int32Array(NN);let h=0,t=0;if(i<0)return seen;seen[i]=1;q[t++]=i;
+ const P=upward?INS:OUTS,L=upward?INE:OUTE,T=upward?ES:ED;
+ while(h<t){const x=q[h++],d=seen[x];if(lim&&d>lim)continue;for(let p=P[x];p<P[x+1];p++){const y=T[L[p]];if(!seen[y]&&BASE[y]){seen[y]=d+1;q[t++]=y}}}return seen}
+const down=(i,l)=>walk(i,false,l),up=(i,l)=>walk(i,true,l);
+function shortest(a,b){const prev=new Int32Array(NN).fill(-2),pe=new Int32Array(NN),q=new Int32Array(NN);let h=0,t=0;prev[a]=-1;q[t++]=a;
+ while(h<t){const x=q[h++];if(x==b)break;for(let p=OUTS[x];p<OUTS[x+1];p++){const j=OUTE[p],y=ED[j];if(prev[y]==-2&&BASE[y]){prev[y]=x;pe[y]=j;q[t++]=y}}}
+ if(prev[b]==-2)return null;const es=[];for(let x=b;x!=a;x=prev[x])es.push(pe[x]);return es}
+
+// ---------- what is visible: positions never change, only this mask ----------
+function computeVis(){
+ vis=new Uint8Array(NN);pathE=null;
+ const v=st.v;
+ if(v=="map"){
+  const on=new Uint8Array(NN),allTypes=Object.keys(S.typeCount).every(t=>st.types.has(t));
+  for(let j=0;j<NN;j++)if(KIND[j]==K_ENTRY&&st.types.has(ETY[j]))on[j]=1;
+  for(let j=0;j<NN;j++){if(!BASE[j])continue;
+   if(KIND[j]==K_ENTRY){vis[j]=on[j];continue}
+   if(KIND[j]==K_EXT&&!st.ext)continue;
+   const e=ENT[j];
+   if(!e.length){vis[j]=KIND[j]==K_EXT?1:st.loose?1:0;continue}
+   if(allTypes){vis[j]=1;continue}
+   for(let p=0;p<e.length;p++)if(on[e[p]]){vis[j]=1;break}}
+ }else if(v=="trace"){const r=down(st.entry);for(let j=0;j<NN;j++)vis[j]=r[j]?1:0}
+ else if(v=="impact"){const r=up(st.imp);for(let j=0;j<NN;j++)vis[j]=r[j]?1:0}
+ else if(v=="path"){if(st.from>=0&&st.to>=0){const a=down(st.from),b=up(st.to);for(let j=0;j<NN;j++)vis[j]=a[j]&&b[j]?1:0;
+   const sp=shortest(st.from,st.to);pathE=sp?new Set(sp):null;vis[st.from]=vis[st.to]=1}}
+ else if(v=="class"){for(let j=0;j<NN;j++)vis[j]=BASE[j]&&S.nodes[j].owner==st.cls?1:0}
+ if(st.pin>=0&&BASE[st.pin])vis[st.pin]=1;
+ let c=0;for(let j=0;j<NN;j++)if(vis[j])c++;VN=new Int32Array(c);c=0;for(let j=0;j<NN;j++)if(vis[j])VN[c++]=j;
+ const m=ES.length;let ce=0;const tmp=new Int32Array(m);for(let j=0;j<m;j++)if(vis[ES[j]]&&vis[ED[j]])tmp[ce++]=j;VE=tmp.slice(0,ce);
+ place();
+ S.extCol=-1;S.looseRow=-1;for(const i of VN){if(KIND[i]==K_EXT)S.extCol=Math.max(S.extCol,GXc[i]);if(LOOSE[i]&&(S.looseRow<0||GYc[i]<S.looseRow))S.looseRow=GYc[i]}
+ $("#shown").textContent=`Showing ${VN.length.toLocaleString()} of ${NN.toLocaleString()} nodes · ${VE.length.toLocaleString()} edges`;
+ setSel(st.sel>=0&&vis[st.sel]?st.sel:-1);
 }
-function render(){
- drawOpts();
- const f=focusSet(),showLoose=st.loose||st.v!="vine";
- let ns=S.nodes.filter(n=>vis(n)&&(showLoose||n.entries.length||n.kind!="fn"));
- if(f&&st.v!="vine")ns=ns.filter(n=>f.has(n.id));
- // compact rows when a view shows a subset
- const rows={};let pos={};
- if(st.v=="vine"){ns.forEach(n=>pos[n.id]=[n.x,n.y])}
- else{const cols={};ns.slice().sort((a,b)=>a.y-b.y).forEach(n=>{const c=n.x;cols[c]=(cols[c]||0);pos[n.id]=[c,cols[c]++]})}
- const firstLoose=Math.min(...ns.filter(n=>n.kind=="fn"&&!n.entries.length).map(n=>pos[n.id][1]),1e9);
- const mx=Math.max(1,...ns.map(n=>pos[n.id][0]))+1,my=Math.max(1,...ns.map(n=>pos[n.id][1]))+1;
- const vw=PAD*2+mx*GX,vh=PAD*2+my*GY+20;
- const XY=id=>[PAD+pos[id][0]*GX,PAD+20+pos[id][1]*GY];
- const sel=st.sel,nb=new Set();
- if(sel){nb.add(sel);out[sel].forEach(e=>nb.add(e.d));inn[sel].forEach(e=>nb.add(e.s))}
- const pathSet=st.v=="path"?f:null;
- let s="";
- const ids=new Set(ns.map(n=>n.id));
- for(const n of ns)for(const e of out[n.id]){if(!ids.has(e.d))continue;
-  const [x1,y1]=XY(e.s),[x2,y2]=XY(e.d);const a=[x1+W,y1+H/2],b=[x2,y2+H/2];
-  let d;if(b[0]>a[0])d=`M${a[0]},${a[1]} C${a[0]+60},${a[1]} ${b[0]-60},${b[1]} ${b[0]},${b[1]}`;
-  else{const yy=Math.max(y1,y2)+H+14;d=`M${a[0]},${a[1]} C${a[0]+50},${yy} ${b[0]-50},${yy} ${b[0]},${b[1]}`}
-  let c="e "+e.k;
-  const onPath=pathSet&&pathSet.has(e.s)&&pathSet.has(e.d)&&(()=>{const p=[...pathSet];return p.indexOf(e.d)==p.indexOf(e.s)+1})();
-  if(sel&&(e.s==sel||e.d==sel)||onPath)c+=" hl";else if(sel)c+=" dim";
-  s+=`<path class="${c}" d="${d}" marker-end="url(#ar)"><title>${esc(by[e.s].name)} → ${esc(label(by[e.d]))}${e.line?` (line ${e.line})`:""}${e.conf!="exact"?" · guessed":""}${e.cond?" · conditional":""}</title></path>`}
- if(st.v=="vine"&&showLoose&&firstLoose<1e9)s+=`<text class="grp" x="${PAD}" y="${PAD+20+firstLoose*GY-14}">Loose: no entry point reaches these (dead, or called by a framework or library)</text>`;
- const extCol=Math.max(...ns.filter(n=>n.kind=="ext").map(n=>pos[n.id][0]),-1);
- if(extCol>=0)s+=`<text class="grp" x="${PAD+extCol*GX}" y="${PAD+8}">Leaves the service</text>`;
- s+=`<text class="grp" x="${PAD}" y="${PAD+8}">Entry points</text>`;
- for(const n of ns){const [x,y]=XY(n.id);
-  let c="n "+n.kind+(n.entries.length>1&&n.kind!="entry"?" shared":"")+(n.kind=="fn"&&!n.entries.length?" loose":"");
-  if(n.id==sel)c+=" sel";else if(sel&&nb.has(n.id))c+=" hl";else if(sel)c+=" dim";
-  const t1=n.kind=="ext"?n.label:n.kind=="entry"?n.label:n.short;
-  const own=S.cbyid[n.owner];
-  const t2=n.kind=="entry"?n.name:n.kind=="ext"?({db:"database",cache:"Redis",http:"HTTP call",queue:"queue",llm:"LLM"}[n.sub]||"external"):(own?own.name:"")+(n.entries.length>1?` · ${n.entries.length} entries`:"");
-  s+=`<g class="${c}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(label(n))}"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="9"/><text x="${x+10}" y="${y+18}">${esc(trunc(t1,26))}</text><text class="t2" x="${x+10}" y="${y+34}">${esc(trunc(t2,30))}</text><title>${esc(n.sig||n.label)}</title></g>`}
- const svg=$("#g");
- svg.setAttribute("viewBox",`0 0 ${vw} ${vh}`);svg.setAttribute("width",vw*zoom);svg.setAttribute("height",vh*zoom);
- svg.innerHTML=`<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--mut)"/></marker></defs>`+s;
- svg.querySelectorAll(".n").forEach(g=>{g.onclick=()=>pick(g.dataset.id);g.onkeydown=ev=>{if(ev.key=="Enter"||ev.key==" "){ev.preventDefault();pick(g.dataset.id)}}});
- drawSide();cmd();
+// where nodes sit: the indexer's grid, never re-laid out. "Close gaps" only drops empty rows and columns, so order stays the same.
+function place(){const ns=S.nodes,squeeze=st.gaps&&st.v!="map";let cx=null,cy=null;
+ if(squeeze){const xs=new Set(),ys=new Set();for(const i of VN){xs.add(ns[i].x);ys.add(ns[i].y)}
+  cx=new Map([...xs].sort((a,b)=>a-b).map((v,k)=>[v,k]));cy=new Map([...ys].sort((a,b)=>a-b).map((v,k)=>[v,k]))}
+ CELL=new Map();
+ for(let k=0;k<NN;k++){const n=ns[k];const gx=squeeze?(cx.get(n.x)??-5):n.x,gy=squeeze?(cy.get(n.y)??-5):n.y;GXc[k]=gx;GYc[k]=gy;X[k]=PAD+gx*GX;Y[k]=TOP+gy*GY;
+  if(BASE[k]&&(!squeeze||vis[k]))CELL.set(gx*100000+gy,k)}
+ for(let j=0;j<ES.length;j++){const a=ES[j],b=ED[j];EX0[j]=X[a]+W;EY0[j]=Y[a]+H/2;EX1[j]=X[b];EY1[j]=Y[b]+H/2}}
+function setSel(i){st.sel=i;hlN=null;if(i>=0){hlN=new Set([i]);for(let p=OUTS[i];p<OUTS[i+1];p++)hlN.add(ED[OUTE[p]]);for(let p=INS[i];p<INS[i+1];p++)hlN.add(ES[INE[p]])}dirty=true;frame()}
+
+// ---------- drawing: only what is on screen, edges batched into a few paths ----------
+function resize(){const ow=cw,oh=ch;dpr=Math.min(devicePixelRatio||1,2);cw=box.clientWidth;ch=box.clientHeight;cv.width=Math.max(1,cw*dpr|0);cv.height=Math.max(1,ch*dpr|0);
+ cam.x+=(ow-cw)/2/cam.s;cam.y+=(oh-ch)/2/cam.s;draw()} // resizing clears the canvas, so redraw at once (keeping the same centre)
+new ResizeObserver(()=>{if(box.clientWidth!=cw||box.clientHeight!=ch||Math.min(devicePixelRatio||1,2)!=dpr)resize()}).observe(box);
+let raf=0;function frame(){if(!raf)raf=requestAnimationFrame(()=>{raf=0;if(dirty)draw()})}
+function draw(){
+ dirty=false;if(!S)return;
+ const s=cam.s;ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle=C.bg;ctx.fillRect(0,0,cv.width,cv.height);
+ ctx.setTransform(s*dpr,0,0,s*dpr,-cam.x*s*dpr,-cam.y*s*dpr);
+ const x0=cam.x,y0=cam.y,x1=cam.x+cw/s,y1=cam.y+ch/s;
+ const lod=s>=.55?2:s>=.12?1:0,sel=st.sel,px=1/s;
+ // edges: a few batched paths per style, at exactly one device pixel wide (canvas draws those far faster)
+ const B=()=>({ps:[new Path2D()],n:0}),add=b=>{if(++b.n%200==0)b.ps.push(new Path2D());return b.ps[b.ps.length-1]};
+ const P=[B(),B(),B()],DIM=B(),HL=new Path2D();let nHL=0;
+ const AR=lod==2?new Path2D():null;
+ for(let q=0;q<VE.length;q++){const j=VE[q];
+  const ax=EX0[j],ay=EY0[j],bx=EX1[j],by=EY1[j],back=bx<=ax,yy=back?Math.max(ay,by)+H/2+14:0;
+  if(Math.max(ax,bx)+60<x0||Math.min(ax,bx)-60>x1||Math.max(ay,by,yy)<y0||Math.min(ay,by)>y1)continue;
+  const hl=sel>=0?(ES[j]==sel||ED[j]==sel):pathE!=null&&pathE.has(j);
+  const p=hl?HL:add(sel>=0?DIM:P[EK[j]]);if(hl)nHL++;
+  p.moveTo(ax,ay);
+  if(lod==0)p.lineTo(bx,by);
+  else if(!back)p.bezierCurveTo(ax+60,ay,bx-60,by,bx,by);
+  else p.bezierCurveTo(ax+50,yy,bx-50,yy,bx,by);
+  if(AR&&(hl||sel<0)){AR.moveTo(bx,by);AR.lineTo(bx-8,by-4);AR.lineTo(bx-8,by+4);AR.closePath()}}
+ const stroke=b=>{for(const p of b.ps)ctx.stroke(p)};
+ const ea=lod==0?Math.max(.15,Math.min(.6,800/Math.max(1,VE.length))):lod==1?.55:.7;
+ ctx.lineWidth=1/(s*dpr);ctx.globalAlpha=ea;ctx.strokeStyle=C.edge;stroke(P[0]);
+ if(lod==2&&P[1].n<300)ctx.setLineDash([5,4]);stroke(P[1]);ctx.setLineDash([]); // dashes are slow, so only when few
+ ctx.strokeStyle=C.pki;stroke(P[2]);
+ ctx.globalAlpha=.1;ctx.strokeStyle=C.edge;stroke(DIM);
+ if(AR){ctx.globalAlpha=ea;ctx.fillStyle=C.edge;ctx.fill(AR)}
+ if(nHL){ctx.globalAlpha=1;ctx.strokeStyle=C.hot;ctx.lineWidth=Math.max(2.2*px,2);ctx.stroke(HL)}
+ ctx.globalAlpha=1;
+ // nodes: one path per fill colour
+ const minW=Math.max(W,1.5*px),minH=Math.max(H,1.5*px);
+ const F=[new Path2D(),new Path2D(),new Path2D()],FD=[new Path2D(),new Path2D(),new Path2D()],shared=new Path2D(),loose=new Path2D(),hot=new Path2D(),hl2=new Path2D();
+ const onscreen=[];
+ for(let q=0;q<VN.length;q++){const i=VN[q],x=X[i],y=Y[i];if(x+minW<x0||x>x1||y+minH<y0||y>y1)continue;
+  const kk=KIND[i]>2?0:KIND[i],dim=sel>=0&&!hlN.has(i);
+  const r=(dim?FD:F)[kk];if(lod==2)r.roundRect(x,y,W,H,9);else r.rect(x,y,minW,minH);
+  if(i==sel)hot.rect(x-2,y-2,W+4,H+4);else if(sel>=0&&!dim)hl2.rect(x-1,y-1,W+2,H+2);else if(lod>=1&&!dim&&SHARED[i])shared.rect(x,y,W,H);else if(lod>=1&&!dim&&LOOSE[i])loose.rect(x,y,W,H);
+  if(lod==2)onscreen.push(i)}
+ const fills=[C.node,C.em,C.pk];
+ for(let k=0;k<3;k++){ctx.fillStyle=fills[k];ctx.fill(F[k])}
+ if(lod==2){ctx.lineWidth=1.2;ctx.strokeStyle=C.line;ctx.stroke(F[0])}
+ ctx.globalAlpha=.15;for(let k=0;k<3;k++){ctx.fillStyle=fills[k];ctx.fill(FD[k])}ctx.globalAlpha=1;
+ if(lod>=1){ctx.lineWidth=Math.max(2.6,1.5*px);ctx.strokeStyle=C.emd;ctx.stroke(shared);
+  ctx.lineWidth=Math.max(1.2,px);ctx.strokeStyle=C.mut;ctx.setLineDash([4,3]);ctx.stroke(loose);ctx.setLineDash([])}
+ ctx.strokeStyle=C.hot;ctx.lineWidth=Math.max(2.4,2*px);ctx.stroke(hl2);ctx.lineWidth=Math.max(3.5,3*px);ctx.stroke(hot);
+ // text, only when it can be read
+ if(lod==2){ctx.textBaseline="alphabetic";
+  ctx.font=`500 12px ${MONO}`;
+  for(const i of onscreen){if(sel>=0&&!hlN.has(i))continue;ctx.fillStyle=KIND[i]==K_ENTRY?"#04140d":KIND[i]==K_EXT?C.pki:C.ink;ctx.fillText(txt1[i],X[i]+10,Y[i]+18)}
+  ctx.font=`400 10.5px ${MONO}`;
+  for(const i of onscreen){if(sel>=0&&!hlN.has(i))continue;ctx.fillStyle=KIND[i]==K_ENTRY?"#04140d":KIND[i]==K_EXT?C.pki:C.mut;ctx.fillText(txt2[i],X[i]+10,Y[i]+34)}}
+ // column titles
+ if(lod>=1&&st.v=="map"){ctx.fillStyle=C.mut;ctx.font=`700 ${13*px}px system-ui,sans-serif`;
+  ctx.fillText("Entry points",PAD,PAD+8);
+  if(S.extCol>=0)ctx.fillText("Leaves the service",PAD+S.extCol*GX,PAD+8);
+  if(st.loose&&S.looseRow>=0)ctx.fillText("Loose: no entry point reaches these (dead, or called by a framework or library)",PAD,TOP+S.looseRow*GY-14*px)}
 }
-function ensureVisible(id){const g=$(`#g .n[data-id="${id}"]`);if(g){const r=g.getBoundingClientRect(),c=$("#canvas").getBoundingClientRect();if(r.left<c.left||r.right>c.right||r.top<c.top||r.bottom>c.bottom)g.scrollIntoView({block:"center",inline:"center",behavior:"smooth"})}}
-function pick(id){st.sel=id;st.cls=null;if(st.v=="impact")st.imp=id;render();ensureVisible(id)}
-function opt(list,cur,id,lab){return `<select id="${id}" aria-label="${lab}">`+list.map(n=>`<option value="${n.id}"${n.id==cur?" selected":""}>${esc(n.kind=="entry"?n.label+" · "+n.name:label(n))}</option>`).join("")+"</select>"}
+function bounds(list){let a=1e18,b=1e18,c=-1e18,d=-1e18;for(const i of list){a=Math.min(a,X[i]);b=Math.min(b,Y[i]);c=Math.max(c,X[i]+W);d=Math.max(d,Y[i]+H)}return a>c?null:[a,b,c,d]}
+function fitTo(bb,maxS){if(!bb)return;const m=30,s=Math.min((cw-m*2)/(bb[2]-bb[0]),(ch-m*2)/(bb[3]-bb[1]),maxS||1.2);cam.s=Math.max(.002,s);cam.x=(bb[0]+bb[2])/2-cw/2/cam.s;cam.y=(bb[1]+bb[3])/2-ch/2/cam.s;dirty=true;frame()}
+function fit(){fitTo(bounds(VN))}
+function fitWidth(){const bb=bounds(VN);if(!bb)return;cam.s=Math.min(1.2,(cw-60)/(bb[2]-bb[0]));cam.x=bb[0]-30/cam.s;cam.y=bb[1]-30/cam.s;dirty=true;frame()}
+function zoomAt(f,sx,sy){const ns=Math.max(.002,Math.min(3,cam.s*f));const wx=cam.x+sx/cam.s,wy=cam.y+sy/cam.s;cam.s=ns;cam.x=wx-sx/ns;cam.y=wy-sy/ns;dirty=true;frame()}
+function centerOn(i,minS){cam.s=Math.max(cam.s,minS||.8);cam.x=X[i]+W/2-cw/2/cam.s;cam.y=Y[i]+H/2-ch/2/cam.s;dirty=true;frame()}
+function hit(sx,sy){const wx=cam.x+sx/cam.s,wy=cam.y+sy/cam.s;const c=Math.floor((wx-PAD)/GX),r=Math.floor((wy-TOP)/GY);
+ const tol=cam.s<.12?4/cam.s:0;
+ for(const [dc,dr] of [[0,0],[0,1],[0,-1],[1,0],[-1,0]]){const i=CELL.get((c+dc)*100000+r+dr);if(i==null||!vis[i])continue;
+  if(wx>=X[i]-tol&&wx<=X[i]+W+tol&&wy>=Y[i]-tol&&wy<=Y[i]+H+tol)return i}return -1}
+
+// ---------- pointer, wheel, keys ----------
+let dr=null;const tip=$("#tip");
+cv.addEventListener("pointerdown",e=>{dr={x:e.clientX,y:e.clientY,cx:cam.x,cy:cam.y,moved:false};cv.setPointerCapture(e.pointerId)});
+cv.addEventListener("pointermove",e=>{const r=cv.getBoundingClientRect(),sx=e.clientX-r.left,sy=e.clientY-r.top;
+ if(dr){const dx=e.clientX-dr.x,dy=e.clientY-dr.y;if(!dr.moved&&Math.abs(dx)+Math.abs(dy)>3){dr.moved=true;box.classList.add("drag");tip.style.display="none"}
+  if(dr.moved){cam.x=dr.cx-dx/cam.s;cam.y=dr.cy-dy/cam.s;dirty=true;frame()}return}
+ const i=hit(sx,sy);if(i<0){tip.style.display="none";cv.style.cursor="";return}
+ cv.style.cursor="pointer";const n=S.nodes[i];tip.textContent=n.kind=="entry"?`${n.label} · ${n.sig||n.name}`:(n.sig||n.label||n.name);
+ tip.style.display="block";tip.style.left=Math.max(0,Math.min(sx+14,cw-300))+"px";tip.style.top=(sy+16)+"px"});
+cv.addEventListener("pointerup",e=>{const was=dr;dr=null;box.classList.remove("drag");if(!was||was.moved)return;
+ const r=cv.getBoundingClientRect(),i=hit(e.clientX-r.left,e.clientY-r.top);if(i>=0)pick(i,false);else{setSel(-1);drawSide();cmd()}});
+cv.addEventListener("pointerleave",()=>{tip.style.display="none"});
+cv.addEventListener("wheel",e=>{e.preventDefault();const r=cv.getBoundingClientRect();
+ if(e.ctrlKey||e.metaKey){zoomAt(Math.exp(-e.deltaY*(e.deltaMode?0.05:0.0025)),e.clientX-r.left,e.clientY-r.top);return}
+ const k=e.deltaMode==1?16:e.deltaMode==2?ch:1;let dx=e.deltaX*k,dy=e.deltaY*k;if(e.shiftKey&&!dx){dx=dy;dy=0}
+ cam.x+=dx/cam.s;cam.y+=dy/cam.s;dirty=true;frame()},{passive:false});
+cv.addEventListener("dblclick",e=>{const r=cv.getBoundingClientRect();zoomAt(2,e.clientX-r.left,e.clientY-r.top)});
+cv.addEventListener("keydown",e=>{const d=80/cam.s;
+ if(e.key=="ArrowLeft")cam.x-=d;else if(e.key=="ArrowRight")cam.x+=d;else if(e.key=="ArrowUp")cam.y-=d;else if(e.key=="ArrowDown")cam.y+=d;
+ else if(e.key=="+"||e.key=="=")zoomAt(1.25,cw/2,ch/2);else if(e.key=="-")zoomAt(.8,cw/2,ch/2);else if(e.key=="0")fit();
+ else if(e.key=="Escape"){setSel(-1);drawSide();cmd()}else return;e.preventDefault();dirty=true;frame()});
+
+// ---------- views and filters ----------
+function tabs(){document.querySelectorAll(".tabs button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v==st.v))}
+function setView(v){st.v=v;tabs();if(v!="map")st.pin=-1;
+ if(v=="class"&&!S.cbyid[st.cls]){let bc=null;for(const c of S.containers)if(c.kind!="test"&&(!bc||c.nfn>bc.nfn))bc=c;st.cls=bc?.id||null}
+ computeVis();drawOpts();
+ if(box.clientWidth!=cw||box.clientHeight!=ch)resize();
+ if(v=="map")fitWidth();else fit();
+ drawSide();cmd()}
+function saveFilters(){try{localStorage.setItem("gw:"+S.name,JSON.stringify({types:[...st.types],ext:st.ext,loose:st.loose,gaps:st.gaps}))}catch(e){}}
+function refilter(){saveFilters();computeVis();drawSide()}
+function nm(i){if(i<0)return "(none)";const n=S.nodes[i];return n.kind=="entry"?`${n.label} · ${n.name}`:label(n)}
 function drawOpts(){
- const ents=S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>a.label.localeCompare(b.label));
- const all=S.nodes.filter(n=>vis(n)).sort((a,b)=>(a.kind=="ext")-(b.kind=="ext")||label(a).localeCompare(label(b)));
- let h="";
- if(st.v=="vine")h=`<label><input type="checkbox" id="lo"${st.loose?" checked":""}> Show loose functions</label><span>Every entry point's call map, merged where they share functions.</span>`;
- if(st.v=="trace")h=`<label>Entry point ${opt(ents,st.entry,"o1","Entry point")}</label>`;
- if(st.v=="path")h=`<label>From ${opt(all,st.from,"o1","From")}</label><label>To ${opt(all,st.to,"o2","To")}</label>`;
- if(st.v=="impact")h=`<label>If this changes ${opt(all,st.imp,"o1","Changed function")}</label>`;
+ let h="";const v=st.v;
+ if(v=="map"){const tc=S.typeCount;
+  h=`<span class="grp" role="group" aria-label="Entry point types"><b>Entry points</b>`+Object.keys(tc).sort((a,b)=>tc[b]-tc[a]).map(t=>`<label><input type="checkbox" data-t="${esc(t)}"${st.types.has(t)?" checked":""}> ${esc(ETYPES[t]||t)} <span class="mut">${tc[t]}</span></label>`).join("")+
+   `<button class="sbtn" id="tAll">All</button><button class="sbtn" id="tNone">None</button></span>`+
+   `<span class="grp"><label><input type="checkbox" id="fx"${st.ext?" checked":""}> Externals</label><label><input type="checkbox" id="lo"${st.loose?" checked":""}> Loose functions</label></span>`}
+ if(v=="trace"){const groups={};for(let j=0;j<NN;j++)if(KIND[j]==K_ENTRY)(groups[ETY[j]]=groups[ETY[j]]||[]).push(j);
+  h=`<label>Entry point <select id="o1" aria-label="Entry point">`+Object.keys(groups).sort().map(t=>`<optgroup label="${esc(ETYPES[t]||t)}">`+groups[t].sort((a,b)=>S.nodes[a].label.localeCompare(S.nodes[b].label)).map(j=>`<option value="${j}"${j==st.entry?" selected":""}>${esc(trunc(nm(j),90))}</option>`).join("")+`</optgroup>`).join("")+`</select></label><span>Everything this entry point reaches.</span>`}
+ if(v=="path")h=`<span>From <b>${esc(trunc(nm(st.from),60))}</b></span><span>to <b>${esc(trunc(nm(st.to),60))}</b></span><span>Every function on a way between them; the shortest way is highlighted. Pick the ends with “Path from here” and “Path to here” on a node.</span>`;
+ if(v=="impact")h=`<span>If <b>${esc(trunc(nm(st.imp),70))}</b> changes: everything that calls it, up to the entry points. Click a node to check it instead.</span>`;
+ if(v=="class"){const c=S.cbyid[st.cls];h=`<span>Class <b>${esc(c?c.name:"(none)")}</b>: its functions and the calls between them. Search a class name to switch.</span>`}
+ if(v!="map")h+=`<label title="Drop empty rows and columns between the nodes shown. Order stays the same."><input type="checkbox" id="gp"${st.gaps?" checked":""}> Close gaps</label>`;
  h+=`<span class="zoom"><button id="zo" aria-label="Zoom out">−</button><button id="zf">Fit</button><button id="zi" aria-label="Zoom in">+</button></span>`;
  $("#opts").innerHTML=h;
- const o1=$("#o1"),o2=$("#o2"),lo=$("#lo");
- if(lo)lo.onchange=()=>{st.loose=lo.checked;render()};
- if(o1)o1.onchange=()=>{if(st.v=="trace")st.entry=o1.value;if(st.v=="path")st.from=o1.value;if(st.v=="impact")st.imp=o1.value;st.sel=o1.value;render()};
- if(o2)o2.onchange=()=>{st.to=o2.value;render()};
- $("#zi").onclick=()=>{zoom=Math.min(2.5,zoom*1.25);render()};$("#zo").onclick=()=>{zoom=Math.max(.2,zoom/1.25);render()};
- $("#zf").onclick=()=>{const svg=$("#g"),vb=svg.viewBox.baseVal,c=$("#canvas");zoom=Math.max(.2,Math.min(1.5,(c.clientWidth-10)/vb.width,(c.clientHeight-10)/vb.height));render()};
+ document.querySelectorAll("[data-t]").forEach(c=>c.onchange=()=>{c.checked?st.types.add(c.dataset.t):st.types.delete(c.dataset.t);refilter()});
+ const ta=$("#tAll"),tn=$("#tNone"),fx=$("#fx"),lo=$("#lo"),o1=$("#o1");
+ if(ta)ta.onclick=()=>{st.types=new Set(Object.keys(S.typeCount));saveFilters();setView("map")};
+ if(tn)tn.onclick=()=>{st.types=new Set();saveFilters();setView("map")};
+ if(fx)fx.onchange=()=>{st.ext=fx.checked;refilter()};
+ if(lo)lo.onchange=()=>{st.loose=lo.checked;refilter()};
+ const gp=$("#gp");if(gp)gp.onchange=()=>{st.gaps=gp.checked;saveFilters();computeVis();fit()};
+ if(o1)o1.onchange=()=>{st.entry=+o1.value;st.sel=-1;setView("trace")};
+ $("#zi").onclick=()=>zoomAt(1.25,cw/2,ch/2);$("#zo").onclick=()=>zoomAt(.8,cw/2,ch/2);$("#zf").onclick=fit;
 }
-function nlink(id){const n=by[id];return `<button class="lnk" data-go="${id}">${esc(label(n))}</button>`}
+function pick(i,center){
+ if(st.v=="impact"&&!center){st.imp=i;st.sel=i;setView("impact");return}
+ if(!vis[i]){st.v="map";tabs();st.pin=i;computeVis();drawOpts()}
+ setSel(i);if(center)centerOn(i);drawSide();cmd()}
+
+// ---------- side panel ----------
+const CAP=150;
+function nlink(i){return `<button class="lnk" data-go="${i}">${esc(label(S.nodes[i]))}</button>`}
 function fileref(n){return n.file?`<code>${esc(n.file.split("/").pop())}:${n.line}${n.end&&n.end!=n.line?"-"+n.end:""}</code>`:""}
+function more(n){return n>CAP?`<li class="mut">and ${n-CAP} more</li>`:""}
+function classPanel(side,c){const fns=[];for(let j=0;j<NN;j++)if(S.nodes[j].owner==c.id&&S.nodes[j].kind!="test")fns.push(j);fns.sort((a,b)=>S.nodes[a].line-S.nodes[b].line);
+ side.innerHTML=`<h3>${esc(c.name)}</h3><span class="chip">${esc(c.kind)}</span>${c.annots.map(a=>`<span class="chip">@${esc(a)}</span>`).join("")}<div class="kv"><b>Package</b><code>${esc(c.pkg)}</code><b>File</b><code>${esc(c.file)}:${c.line}</code><b>Functions</b><span>${fns.length}</span></div>`+
+  (st.v!="class"||st.cls!=c.id?`<div class="acts"><button class="sbtn" data-act="cls" data-c="${c.id}">Show only this class</button></div>`:"")+
+  `<h4>Functions</h4><ul class="lst">${fns.slice(0,CAP).map(j=>`<li>${nlink(j)} <span class="mut">${esc(S.nodes[j].kind=="entry"?S.nodes[j].label:"")}</span></li>`).join("")}${more(fns.length)}</ul>`;
+ bindGo()}
 function drawSide(){
- const side=$("#side");
- if(st.cls){const c=S.cbyid[st.cls];const fns=S.nodes.filter(n=>n.owner==c.id&&n.kind!="test").sort((a,b)=>a.line-b.line);
-  side.innerHTML=`<h3>${esc(c.name)}</h3><span class="chip">${esc(c.kind)}</span>${c.annots.map(a=>`<span class="chip">@${esc(a)}</span>`).join("")}<div class="kv"><b>Package</b><code>${esc(c.pkg)}</code><b>File</b><code>${esc(c.file)}:${c.line}</code><b>Functions</b><span>${fns.length}</span></div><h4>Functions</h4><ul class="lst">${fns.map(n=>`<li>${nlink(n.id)} <span class="mut">${esc(n.kind=="entry"?n.label:"")}</span></li>`).join("")}</ul>`;
+ const side=$("#side"),i=st.sel;
+ if(i<0){
+  if(st.v=="class"&&S.cbyid[st.cls]){classPanel(side,S.cbyid[st.cls]);return}
+  if(st.v=="impact"&&st.imp>=0){showImpact(side);return}
+  const ents=[];for(let j=0;j<NN;j++)if(KIND[j]==K_ENTRY&&vis[j])ents.push(j);ents.sort((a,b)=>S.nodes[a].label.localeCompare(S.nodes[b].label));
+  side.innerHTML=`<h3>${esc(S.name)}</h3><p class="mut">Click a node to see what it takes, returns and does, who calls it and what it calls. Trace shows one entry point's flow, Path the way between two functions, Impact what a change touches, Class one class. Nodes never move; views only hide and show.</p><h4>Entry points shown (${ents.length})</h4><ul class="lst">${ents.slice(0,CAP).map(j=>`<li>${nlink(j)}</li>`).join("")}${more(ents.length)}</ul>`;
   bindGo();return}
- const id=st.sel;
- if(!id){
-  if(st.v=="impact"&&st.imp){showImpact(side);return}
-  side.innerHTML=`<h3>${esc(S.name)}</h3><p class="mut">Click a node to see what it takes, returns and does, who calls it and what it calls. Search, or switch to Trace, Path or Impact.</p><h4>Entry points</h4><ul class="lst">${S.nodes.filter(n=>n.kind=="entry").sort((a,b)=>a.label.localeCompare(b.label)).map(n=>`<li>${nlink(n.id)}</li>`).join("")}</ul>`;
-  bindGo();return}
- const n=by[id],own=S.cbyid[n.owner];
- const ins=inn[id].filter(e=>by[e.s].kind!="test"),outs=out[id];
- const tests=(S.tests[id]||[]).sort((a,b)=>a[1]-b[1]);
+ const n=S.nodes[i],own=S.cbyid[n.owner];
+ const ins=[],outs=[];for(let p=INS[i];p<INS[i+1];p++)ins.push(INE[p]);for(let p=OUTS[i];p<OUTS[i+1];p++)outs.push(OUTE[p]);
+ const tests=(S.tests[n.id]||[]).slice().sort((a,b)=>a[1]-b[1]);
  const chips=`<span class="chip ${n.kind}">${esc(n.kind=="entry"?n.label:n.kind=="ext"?n.sub:n.sub||"function")}</span>`+(n.entries.length>1&&n.kind!="entry"?`<span class="chip">${n.entries.length} entry points</span>`:"");
- const er=e=>(e.conf!="exact"?' <span class="mut" title="receiver type guessed">?</span>':"")+(e.cond?' <span class="mut">(if)</span>':"")+(e.k=="dispatch"?' <span class="mut">(impl)</span>':"");
+ const er=j=>{const e=S.edges[j];return (e[4]!="exact"?' <span class="mut" title="receiver type guessed">?</span>':"")+(e[5]?' <span class="mut">(if)</span>':"")+(e[2]=="dispatch"?' <span class="mut">(impl)</span>':"")};
  let h=`<h3>${esc(label(n))}</h3>${chips}<div class="kv">`+
   (n.sig&&n.kind!="ext"?`<b>Signature</b><code>${esc(n.sig)}</code>`:"")+
   (n.file?`<b>Where</b>${fileref(n)}`:"")+
   (own?`<b>Class</b><button class="lnk" data-cls="${own.id}">${esc(own.name)}</button>`:"")+
   (n.summary?`<b>Does</b><span>${esc(n.summary)}</span>`:"")+
   (n.throws&&n.throws.length?`<b>Throws</b><code>${esc(n.throws.join(", "))}</code>`:"")+`</div>`;
- if(n.entries.length&&n.kind!="entry")h+=`<h4>Reached from</h4><ul class="lst">${n.entries.map(e=>`<li>${nlink(e)}</li>`).join("")}</ul>`;
- h+=`<h4>Callers (${ins.length})</h4>`+(ins.length?`<ul class="lst">${ins.map(e=>`<li>${nlink(e.s)}${e.line?` <span class="mut">:${e.line}</span>`:""}${er(e)}</li>`).join("")}</ul>`:`<p class="empty">None in this service.</p>`);
- h+=`<h4>Calls (${outs.length})</h4>`+(outs.length?`<ul class="lst">${outs.map(e=>`<li>${nlink(e.d)}${er(e)}</li>`).join("")}</ul>`:`<p class="empty">Nothing in this service.</p>`);
- h+=`<h4>Tests (${tests.length})</h4>`+(tests.length?`<ul class="lst">${tests.slice(0,12).map(t=>`<li><code>${esc(by[t[0]]?.name||t[0])}</code> <span class="mut">${t[1]==1?"direct":t[1]+" hops"}</span></li>`).join("")}</ul>`:`<p class="empty">No test reaches it within 3 calls.</p>`);
- if(S.src[id])h+=`<details><summary>Source</summary><pre class="src">${esc(S.src[id])}</pre></details>`;
+ h+=`<div class="acts">`+(n.kind=="entry"?`<button class="sbtn" data-act="trace">Trace this flow</button>`:"")+`<button class="sbtn" data-act="impact">Impact</button><button class="sbtn" data-act="from">Path from here</button><button class="sbtn" data-act="to">Path to here</button>`+(own?`<button class="sbtn" data-act="cls" data-c="${own.id}">Only this class</button>`:"")+`</div>`;
+ if(n.entries.length&&n.kind!="entry"){const es=ENT[i];h+=`<h4>Reached from (${es.length})</h4><ul class="lst">${[...es].slice(0,CAP).map(e=>`<li>${nlink(e)}</li>`).join("")}${more(es.length)}</ul>`}
+ h+=`<h4>Callers (${ins.length})</h4>`+(ins.length?`<ul class="lst">${ins.slice(0,CAP).map(j=>`<li>${nlink(ES[j])}${S.edges[j][3]?` <span class="mut">:${S.edges[j][3]}</span>`:""}${er(j)}</li>`).join("")}${more(ins.length)}</ul>`:`<p class="empty">None in this service.</p>`);
+ h+=`<h4>Calls (${outs.length})</h4>`+(outs.length?`<ul class="lst">${outs.slice(0,CAP).map(j=>`<li>${nlink(ED[j])}${er(j)}</li>`).join("")}${more(outs.length)}</ul>`:`<p class="empty">Nothing in this service.</p>`);
+ h+=`<h4>Tests (${tests.length})</h4>`+(tests.length?`<ul class="lst">${tests.slice(0,12).map(t=>`<li><code>${esc(S.nodes[IDX.get(t[0])]?.name||t[0])}</code> <span class="mut">${t[1]==1?"direct":t[1]+" hops"}</span></li>`).join("")}</ul>`:`<p class="empty">No test reaches it within 3 calls.</p>`);
+ if(n.file&&n.kind!="test")h+=`<details id="srcd"><summary>Source</summary><pre class="src" id="srcp">${S.src?esc(S.src[n.id]||""):"Loading…"}</pre></details>`;
  side.innerHTML=h;bindGo();
+ const d=$("#srcd");if(d&&!S.src)d.ontoggle=()=>{if(!d.open||d.dataset.done)return;d.dataset.done=1;fetch("src?id="+encodeURIComponent(n.id)).then(r=>r.text()).then(t=>{$("#srcp").textContent=t||"(source not found)"}).catch(()=>{$("#srcp").textContent="(could not load the source)"})};
 }
-function showImpact(side){const up=reach(st.imp,"up"),ents=[...up.keys()].filter(k=>by[k].kind=="entry"),t=S.tests[st.imp]||[];
- side.innerHTML=`<h3>If ${esc(label(by[st.imp]))} changes</h3><div class="kv"><b>Functions</b><span>${up.size-1} above it</span><b>Entries</b><span>${ents.length}</span><b>Tests</b><span>${t.length}</span></div><h4>Entry points affected</h4><ul class="lst">${ents.map(e=>`<li>${nlink(e)}</li>`).join("")||"<li class=empty>None</li>"}</ul>`;bindGo()}
-function bindGo(){document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>pick(b.dataset.go));document.querySelectorAll("[data-cls]").forEach(b=>b.onclick=()=>{st.cls=b.dataset.cls;drawSide()})}
+function showImpact(side){const r=up(st.imp),ents=[];let c=0;for(let j=0;j<NN;j++)if(r[j]){c++;if(KIND[j]==K_ENTRY)ents.push(j)}const t=S.tests[ID[st.imp]]||[];
+ side.innerHTML=`<h3>If ${esc(label(S.nodes[st.imp]))} changes</h3><div class="kv"><b>Functions</b><span>${c-1} above it</span><b>Entries</b><span>${ents.length}</span><b>Tests</b><span>${t.length}</span></div><h4>Entry points affected</h4><ul class="lst">${ents.slice(0,CAP).map(e=>`<li>${nlink(e)}</li>`).join("")||"<li class=empty>None</li>"}${more(ents.length)}</ul>`;bindGo()}
+function bindGo(){document.querySelectorAll("#side [data-go]").forEach(b=>b.onclick=()=>pick(+b.dataset.go,true));
+ document.querySelectorAll("#side [data-cls]").forEach(b=>b.onclick=()=>{const c=S.cbyid[b.dataset.cls];if(c)classPanel($("#side"),c)});
+ document.querySelectorAll("#side [data-act]").forEach(b=>b.onclick=()=>{const a=b.dataset.act,i=st.sel;st.sel=-1;
+  if(a=="trace"){st.entry=i;setView("trace")}else if(a=="impact"){st.imp=i;setView("impact")}
+  else if(a=="from"){st.from=i;setView("path")}else if(a=="to"){st.to=i;setView("path")}
+  else if(a=="cls"){st.cls=b.dataset.c;setView("class")}})}
 function q2(s){return /[\s"'{}*]/.test(s)?`"${s}"`:s}
-function cmd(){let c;const n=st.sel&&by[st.sel];
- if(st.v=="trace")c=`gw trace ${q2(by[st.entry]?.label||"")}`;
- else if(st.v=="path")c=`gw path ${st.from} ${st.to}`;
- else if(st.v=="impact")c=`gw impact ${st.imp}`;
- else if(n)c=`gw node ${n.id}   # then: gw callers ${n.id} · gw src ${n.id} · gw ls ${S.cbyid[n.owner]?.name||""}`;
+function cmd(){let c;const n=st.sel>=0&&S.nodes[st.sel];
+ if(n&&st.v!="path")c=`gw node ${n.id}   # then: gw callers ${n.id} · gw src ${n.id} · gw ls ${S.cbyid[n.owner]?.name||""}`;
+ else if(st.v=="trace")c=`gw trace ${q2(S.nodes[st.entry]?.label||"")}`;
+ else if(st.v=="path")c=`gw path ${ID[st.from]} ${ID[st.to]}`;
+ else if(st.v=="impact")c=`gw impact ${ID[st.imp]}`;
+ else if(st.v=="class")c=`gw ls ${S.cbyid[st.cls]?.name||""}`;
  else c="gw entries";
  $("#cmd").textContent=c}
 $("#copy").onclick=()=>navigator.clipboard?.writeText($("#cmd").textContent.split("   #")[0]);
-document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{st.v=b.dataset.v;document.querySelectorAll(".tabs button").forEach(x=>x.setAttribute("aria-pressed",x==b));if(st.v!="vine")st.sel=null;render()});
-// search, with in:Class scope
-const q=$("#q"),res=$("#res");
-q.oninput=()=>{let t=q.value.trim();if(!t){res.style.display="none";return}
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{const v=b.dataset.v;
+ if(v=="class"&&st.sel>=0&&S.cbyid[S.nodes[st.sel].owner])st.cls=S.nodes[st.sel].owner;
+ st.sel=-1;setView(v)});
+
+// ---------- search, with in:Class scope ----------
+let HAY,CHAY;
+function searchIndex(){HAY=S.nodes.map(n=>(n.name+" "+n.sig+" "+n.label+" "+n.summary).toLowerCase());CHAY=S.containers.map(c=>c.name.toLowerCase())}
+const q=$("#q"),res=$("#res");let qt=0;
+q.oninput=()=>{clearTimeout(qt);qt=setTimeout(search,60)};
+function search(){let t=q.value.trim();if(!t){res.style.display="none";return}
  let scope=null;const m=t.match(/in:(\S+)/);if(m){scope=m[1].toLowerCase();t=t.replace(m[0],"").trim()}
- const tl=t.toLowerCase();
- const cs=S.containers.filter(c=>!scope&&tl&&c.name.toLowerCase().includes(tl)).slice(0,4);
- const hits=S.nodes.filter(n=>vis(n)&&(!scope||(S.cbyid[n.owner]?.name||"").toLowerCase().includes(scope)||(n.file||"").toLowerCase().includes(scope))&&(!tl||(n.name+" "+n.sig+" "+n.label+" "+n.summary).toLowerCase().includes(tl))).slice(0,30);
- res.innerHTML=cs.map(c=>`<button data-cls="${c.id}" role="option">${esc(c.name)} <small>${esc(c.kind)} · ${c.nfn} functions</small></button>`).join("")+hits.map(n=>`<button data-go="${n.id}" role="option">${esc(label(n))}<small>${esc(n.sig||n.summary)}</small></button>`).join("")||`<div style="padding:8px 12px" class="mut">No match</div>`;
+ const tl=t.toLowerCase(),cs=[],hits=[];
+ if(!scope&&tl)for(let k=0;k<S.containers.length&&cs.length<6;k++){const c=S.containers[k];if(c.kind!="test"&&CHAY[k].includes(tl))cs.push(c)}
+ for(let j=0;j<NN&&hits.length<30;j++){if(!BASE[j])continue;const n=S.nodes[j];
+  if(scope&&!((S.cbyid[n.owner]?.name||"").toLowerCase().includes(scope)||(n.file||"").toLowerCase().includes(scope)))continue;
+  if(!tl||HAY[j].includes(tl))hits.push(j)}
+ res.innerHTML=(cs.length?`<div class="hd">Classes</div>`+cs.map(c=>`<button data-cls="${c.id}" role="option">${esc(c.name)} <small>${esc(c.kind)} · ${c.nfn} functions · shows only this class</small></button>`).join(""):"")+
+  (hits.length?`<div class="hd">Functions</div>`+hits.map(j=>{const n=S.nodes[j];return `<button data-go="${j}" role="option">${esc(label(n))}<small>${esc(n.sig||n.summary)}</small></button>`}).join(""):"")||`<div style="padding:8px 12px" class="mut">No match</div>`;
  res.style.display="block";
- res.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{res.style.display="none";pick(b.dataset.go)});
- res.querySelectorAll("[data-cls]").forEach(b=>b.onclick=()=>{res.style.display="none";st.cls=b.dataset.cls;drawSide()})};
-q.onkeydown=e=>{if(e.key=="Enter"){res.querySelector("button")?.click()}if(e.key=="Escape")res.style.display="none"};
+ res.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{res.style.display="none";pick(+b.dataset.go,true)});
+ res.querySelectorAll("[data-cls]").forEach(b=>b.onclick=()=>{res.style.display="none";st.cls=b.dataset.cls;st.sel=-1;setView("class")})}
+q.onkeydown=e=>{if(e.key=="Enter"){clearTimeout(qt);search();res.querySelector("button")?.click()}if(e.key=="Escape")res.style.display="none"};
 document.addEventListener("click",e=>{if(!e.target.closest(".srch"))res.style.display="none"});
-// drag to pan
-const cv=$("#canvas");let dr=null;
-cv.addEventListener("pointerdown",e=>{if(e.target.closest(".n"))return;dr=[e.clientX,e.clientY,cv.scrollLeft,cv.scrollTop];cv.classList.add("drag")});
-addEventListener("pointermove",e=>{if(!dr)return;cv.scrollLeft=dr[2]-(e.clientX-dr[0]);cv.scrollTop=dr[3]-(e.clientY-dr[1])});
-addEventListener("pointerup",()=>{dr=null;cv.classList.remove("drag")});
-$("#svc").innerHTML=DATA.services.map((s,i)=>`<option value="${i}">${esc(s.name)} · Java</option>`).join("");
+
+$("#svc").innerHTML=DATA.services.map((s,i)=>`<option value="${i}">${esc(s.name)}</option>`).join("");
 $("#svc").onchange=()=>load(+$("#svc").value);
-load(0);
+cw=box.clientWidth;ch=box.clientHeight;dpr=Math.min(devicePixelRatio||1,2);cv.width=Math.max(1,cw*dpr|0);cv.height=Math.max(1,ch*dpr|0);
+colors();load(0);
 </script>
 </body>
 </html>

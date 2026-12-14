@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import sqlite3
+import urllib.parse
 
 from . import build
 from .cli import G
@@ -22,7 +24,8 @@ def service_data(root, with_src=True, max_src=4000):
             continue
         nodes.append({k: v[k] for k in ("id", "name", "short", "kind", "sub", "sig", "file", "line", "end", "owner",
                                         "summary", "label", "entries", "layer", "x", "y", "fan_in", "fan_out")} |
-                     {"throws": v["tags"].get("throws", []), "annots": v["tags"].get("tags", [])})
+                     {"throws": v["tags"].get("throws", []), "annots": v["tags"].get("tags", [])} |
+                     ({"etype": g.ent[v["id"]]["kind"]} if v["id"] in g.ent else {}))
         if with_src and v["file"] and v["kind"] != "test":
             if v["file"] not in files:
                 try:
@@ -40,12 +43,35 @@ def service_data(root, with_src=True, max_src=4000):
         tests.setdefault(fn, []).append([t, d])
     cons = [{k: c[k] for k in ("id", "kind", "name", "fqn", "file", "line", "end", "pkg", "nfn")} | {"annots": [a[0] for a in json.loads(c["annots"])]}
             for c in g.c.values()]
-    return {"name": os.path.basename(root.rstrip("/")), "stats": stats, "nodes": nodes, "edges": edges,
-            "containers": cons, "tests": tests, "src": src}
+    out = {"name": os.path.basename(root.rstrip("/")), "stats": stats, "nodes": nodes, "edges": edges,
+           "containers": cons, "tests": tests}
+    if with_src:
+        out["src"] = src
+    return out
 
 
-def page(roots, title="graphwine"):
-    data = {"title": title, "services": [service_data(r) for r in roots]}
+def node_src(root, nid, max_src=4000):
+    """One function's source, read when the map asks for it (gw serve sends no source up front)."""
+    con = sqlite3.connect(build.db_path(root))
+    try:
+        r = con.execute("select file, line, end, kind from nodes where id=?", (nid,)).fetchone()
+    finally:
+        con.close()
+    if not r or not r[0] or r[3] == "test":
+        return ""
+    path = os.path.realpath(os.path.join(root, r[0]))
+    if not path.startswith(os.path.realpath(root) + os.sep):
+        return ""
+    try:
+        with open(path, encoding="utf8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return ""
+    return "\n".join(lines[r[1] - 1:r[2]])[:max_src]
+
+
+def page(roots, title="graphwine", with_src=True):
+    data = {"title": title, "services": [service_data(r, with_src) for r in roots]}
     with open(UI, encoding="utf8") as fh:
         html = fh.read()
     blob = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
@@ -66,9 +92,16 @@ def serve(root, port=7878):
             if host not in allowed:
                 self.send_error(403, "graphwine serves only http://127.0.0.1 and http://localhost")
                 return
-            body = page([root], os.path.basename(root)).encode()
+            url = urllib.parse.urlsplit(self.path)
+            if url.path == "/src":
+                nid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
+                body = node_src(root, nid).encode()
+                ctype = "text/plain; charset=utf-8"
+            else:
+                body = page([root], os.path.basename(root), with_src=False).encode()
+                ctype = "text/html; charset=utf-8"
             self.send_response(200)
-            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
