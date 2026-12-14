@@ -106,6 +106,17 @@ def connect(root):
     return con
 
 
+def src_lines(path):
+    """A file's lines, numbered the way the parser numbers them: split on \\n only, a trailing \\r dropped.
+    [] when the file can't be read."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return []
+    return [x[:-1] if x.endswith("\r") else x for x in data.decode("utf-8", "replace").split("\n")]
+
+
 def discover(dirs):
     out = {}
     for d, lib in dirs:
@@ -1020,11 +1031,7 @@ class Graph(TSMixin):
         _src = {}
         def read(path):
             if path not in _src:
-                try:
-                    with open(path, encoding="utf-8", errors="replace") as fh:
-                        _src[path] = fh.read().split("\n")
-                except OSError:
-                    _src[path] = []
+                _src[path] = src_lines(path)
             return _src[path]
         recs = recur.analyze(self.nodes, edges, read)
         for r in recs.values():

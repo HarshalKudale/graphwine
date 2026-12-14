@@ -443,7 +443,7 @@ def rec_line(g, i):
         s += "; calls itself at " + ", ".join(f":{x}" for x in r["sites"]) if not r.get("cycle") else ""
     if r.get("cycle"):
         s += "; cycle " + " → ".join(g.n[x]["name"] if x in g.n else x for x in r["cycle"]) + \
-             " at " + ", ".join(f":{x}" for x in r.get("sites", []))
+             ((" at " + ", ".join(f":{x}" for x in r["sites"])) if r.get("sites") else " (through an override)")
     for k in ("risk", "note"):
         if r.get(k):
             s += f"; {'RISK: ' if k == 'risk' else ''}{r[k]}"
@@ -473,8 +473,7 @@ def cmd_src(args):
     v = g.n[i]
     if not v["file"]:
         fail(f"{v['name']} is external; no source")
-    with open(os.path.join(g.root, v["file"]), encoding="utf8", errors="replace") as fh:
-        lines = fh.read().splitlines()
+    lines = build.src_lines(os.path.join(g.root, v["file"]))
     body = lines[v["line"] - 1:v["end"]]
     if args.json:
         emit(args, {"id": i, "file": v["file"], "line": v["line"], "src": "\n".join(body)}, "")
@@ -1073,10 +1072,7 @@ def cmd_instructions(args):
 
 def _filetext(g, rel, cache={}):
     if rel not in cache:
-        try:
-            cache[rel] = open(os.path.join(g.root, rel), encoding="utf8", errors="replace").read().splitlines()
-        except OSError:
-            cache[rel] = []
+        cache[rel] = build.src_lines(os.path.join(g.root, rel))
     return cache[rel]
 
 

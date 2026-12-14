@@ -188,10 +188,12 @@ def analyze(nodes, edges, read):
             continue
         grp = member.get(k, [k])
         inside = set(grp)
-        sites = sorted({ln for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] in KINDS
-                        for ln in (e.get("lines") or [e["line"]]) if ln})
-        targets = {e["dst"]: e for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] in KINDS}
         lines = read(n["file"]) or []
+        # call sites in this function's own file; a dispatch edge's line is the override's
+        # declaration in another file, so it is never a site here
+        sites = sorted({ln for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] == "call"
+                        for ln in (e.get("lines") or [e["line"]]) if ln and 0 < ln <= len(lines)})
+        targets = {e["dst"]: e for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] in KINDS}
         body = "\n".join(lines[n["line"] - 1:n["end"]])
         info = {"kind": "", "sites": sites}
         if len(grp) > 1:
@@ -214,7 +216,7 @@ def analyze(nodes, edges, read):
                 kinds.append((ln, cls, pairs, names))
                 if not re.search(r"\b(for|while)\b|\.(map|flatMap|forEach|filter|stream|reduce|some|every)\s*\(|=>|->",
                                  "\n".join(lines[max(n["line"] - 1, ln - 4):ln])):
-                    row = lines[ln - 1]
+                    row = lines[ln - 1] if ln <= len(lines) else ""
                     calls = [m.start() for m in re.finditer(r"(?<![\w$])" + re.escape(dn["short"]) + r"\s*\(", row)]
                     # two calls on one line count twice unless a ternary picks one of them
                     if len(calls) > 1 and re.search(r"\?", row[:calls[1]]) and ":" in row[calls[0]:calls[1]]:
@@ -281,10 +283,10 @@ def analyze(nodes, edges, read):
             info["cost"] = f"O(n²) in {p}: scans all of {p} at every level" if (info["kind"] == "tree walk" and src_of) \
                 else f"{info['cost']} × size of {p}: scans all of {p} at every level"
         # base case: some guard, early return or throw before the recursive call, or a loop that ends
-        if info["kind"] not in ("tree walk", "fixed arguments") and sites:
+        if info["kind"] not in ("tree walk", "fixed arguments") and sites and sites[0] <= len(lines):
             row = lines[sites[0] - 1]
             pre = "\n".join(lines[n["line"]:sites[0] - 1]) + "\n" + row[:row.find(nodes[next(iter(targets))]["short"])] if targets else ""
-            guarded = any(e.get("cond") for e in targets.values()) or re.search(r"\b(if|while|switch)\b|\?\s*[^:]+:", pre)
+            guarded = any(e.get("cond") for e in targets.values()) or re.search(r"\b(if|while|for|switch)\b|\?\s*[^:]+:", pre)
             if not guarded:
                 info["risk"] = "no base case found before the recursive call"
         rec[k] = info

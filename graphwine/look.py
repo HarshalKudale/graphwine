@@ -115,10 +115,8 @@ def _src(g, rel):
     if not hasattr(g, "_srcc"):
         g._srcc = {}
     if rel not in g._srcc:
-        try:
-            g._srcc[rel] = open(os.path.join(g.root, rel), encoding="utf8", errors="replace").read().splitlines()
-        except OSError:
-            g._srcc[rel] = []
+        from .build import src_lines
+        g._srcc[rel] = src_lines(os.path.join(g.root, rel))
     return g._srcc[rel]
 
 
@@ -128,7 +126,7 @@ _STR = re.compile(r"(['\"])(?:\\.|(?!\1).)*\1")
 def _opener(txt, lo, ln):
     """Lines (innermost first) whose `{` opens a block that encloses line ln, scanning back to lo."""
     depth, out = 0, []
-    for k in range(ln - 1, lo - 1, -1):
+    for k in range(min(ln - 1, len(txt)), lo - 1, -1):
         for ch in reversed(_STR.sub("", txt[k - 1])):
             if ch == "}":
                 depth += 1
