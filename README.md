@@ -43,7 +43,7 @@ Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (
 - adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background (skipped when the repo's hooks folder is committed and shared, such as a `.githooks` folder set as `core.hooksPath`).
 
 `gw setup --remove` takes all of that out again (the index folders stay). To index by hand: `gw index path/to/service --lib path/to/shared-lib`.
-ripgrep (`rg`) is needed for `gw grep`, `gw uses` and the callers cross-check; gw warns when it is missing.
+graphwine needs only Python and the packages pip installs with it. `gw grep`, `gw uses` and the callers cross-check search the code in plain Python, so there is no ripgrep or other tool to install.
 
 ## Uninstall
 
@@ -67,7 +67,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN                 just that function's source
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
-    gw callers FN -d 3        callers up to entry points, cross-checked with rg
+    gw callers FN -d 3        callers up to entry points, cross-checked with a text search
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls
     gw impact FN              entry points, paths and tests a change touches
     gw path A B               shortest call path
@@ -98,4 +98,4 @@ See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 quest
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
 Known gaps: Python is not supported yet; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
-the rg cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.
+the text cross-check is noisy for common mapper method names; RedisTemplate setup calls are counted as Redis operations.

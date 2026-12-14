@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import subprocess
 from collections import defaultdict
 
 CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -15,44 +14,15 @@ def roots(g):
     return [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
 
 
-_warned = []
-
-
-def warn_rg():
-    """gw grep, gw uses and the callers cross-check run ripgrep; without it they would come back empty and look like 'no hits'."""
-    if not _warned:
-        _warned.append(1)
-        import sys
-        from .agent import RG_HINT
-        print("graphwine: " + RG_HINT, file=sys.stderr)
-
-
-def rg(g, pat, globs=None, fixed=False, icase=False, word=False):
-    cmd = ["rg", "-n", "--no-heading", "--max-columns", "300", "-g", "!.graphwine", "-g", "!target", "-g", "!node_modules", "-g", "!dist",
-           "-g", "!*.min.js", "-g", "!*.d.ts", "-g", "!package-lock.json", "-g", "!coverage", "--hidden", "-g", "!.git"]
-    for gl in globs or SRC_GLOBS:
-        cmd += ["-g", gl]
-    cmd += ["-g", "!.env*"]  # never print secrets from .env files
-    if fixed:
-        cmd.append("-F")
-    if icase:
-        cmd.append("-i")
-    if word:
-        cmd.append("-w")
-    cmd += ["-e", pat] + roots(g)
+def search(g, pat, globs=None, fixed=False, icase=False, word=False):
+    """Lines matching pat in the service's source files, as (path relative to the service, line, text).
+    Pure Python (see textsearch), so it works with nothing but graphwine installed."""
+    from . import textsearch
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
-    except FileNotFoundError:
-        warn_rg()
-        return []
+        found = textsearch.search(roots(g), pat, globs or SRC_GLOBS, fixed=fixed, icase=icase, word=word)
     except Exception:
         return []
-    hits = []
-    for ln in out.splitlines():
-        m = re.match(r"(.+?):(\d+):(.*)", ln)
-        if m:
-            hits.append((os.path.relpath(m.group(1), g.root), int(m.group(2)), m.group(3)))
-    return hits
+    return [(os.path.relpath(p, g.root), no, t) for p, no, t in found]
 
 
 class Locator:

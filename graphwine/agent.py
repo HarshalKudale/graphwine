@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 
@@ -17,8 +16,6 @@ GSTART, GEND = "# graphwine:start", "# graphwine:end"
 GIT_HOOKS = ("post-checkout", "post-merge", "post-rewrite")
 SKIP = {"node_modules", "dist", "build", "target", "out", "coverage", "bin", "vendor", "__pycache__"}
 BACKEND_JS = ("@nestjs/core", "express", "fastify", "koa", "@hapi/hapi", "hapi", "@trpc/server", "hono")
-RG_HINT = "ripgrep (rg) is not installed, so text search and the callers cross-check are off. " \
-          "Install it: brew install ripgrep | sudo apt install ripgrep | winget install BurntSushi.ripgrep.MSVC"
 
 
 def instructions(dirs, top):
@@ -33,7 +30,7 @@ def instructions(dirs, top):
     return f"""{START}
 ## Code index (graphwine)
 
-This repo has a graphwine index. {where} Use gw instead of grep/find/cat to find code, callers and effects; read a file only at a line gw points to. Answers already include file:line and the entry points (HTTP routes, jobs, event listeners, startup hooks) that reach each hit, and callers are cross-checked with rg, so don't re-verify. The index refreshes itself on every gw call.
+This repo has a graphwine index. {where} Use gw instead of grep/find/cat to find code, callers and effects; read a file only at a line gw points to. Answers already include file:line and the entry points (HTTP routes, jobs, event listeners, startup hooks) that reach each hit, and callers are cross-checked with a text search, so don't re-verify. The index refreshes itself on every gw call.
 
 - `gw find TEXT` functions, classes, routes · `gw node FN` signature, summary, callers, calls · `gw src FN` its source · `gw ls CLASS --public` (fields too for DTOs)
 - `gw callers FN -d 3` · `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches · `gw path A B` · `gw impact FN` call sites + affected entry points
@@ -358,8 +355,6 @@ def setup(dirs, args):
         th = tracked_hooks(top, hd) if hd else None
         plan.append(f"skip git hooks: this repo's hooks live in {th}, which is committed and shared" if th else
                     "add post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background")
-    if not shutil.which("rg"):
-        plan.append("WARNING: " + RG_HINT)
     if args.dry_run:
         return "\n".join(out + ["plan (dry run, nothing changed):"] + [f"  - {p}" for p in plan])
     import time
@@ -383,8 +378,6 @@ def setup(dirs, args):
                        "The index still refreshes itself on every gw call.")
         else:
             out.append("git hooks: " + (", ".join(done) + " installed" if done else "already in place"))
-    if not shutil.which("rg"):
-        out.append("WARNING: " + RG_HINT)
     out.append("done. Try: gw " + ("" if len(dirs) == 1 and dirs[0] == top else f"-C {shell_path(os.path.relpath(dirs[0], top))} ") + "apis")
     return "\n".join(out)
 
@@ -443,9 +436,8 @@ graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, T
    - writes a gw instruction block into CLAUDE.md (and AGENTS.md if the repo has one), between graphwine markers,
    - adds the Claude Code hint hooks to `.claude/settings.local.json` (the user's own file, kept out of git),
    - adds post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background.
-4. If it prints a ripgrep warning, tell the user how to install ripgrep; `gw grep`, `gw uses` and the callers cross-check need it.
-5. Check it works: run `gw stats` and `gw apis` (or `gw entries`) in each service, or with `-C <service>`, and show the user the stats line and one or two entry points.
-6. Tell the user in a few lines what changed. CLAUDE.md is a shared file: committing the block is their call (on a team or work repo they may want to keep it uncommitted). The index and `.claude/settings.local.json` stay out of git.
+4. Check it works: run `gw stats` and `gw apis` (or `gw entries`) in each service, or with `-C <service>`, and show the user the stats line and one or two entry points.
+5. Tell the user in a few lines what changed. CLAUDE.md is a shared file: committing the block is their call (on a team or work repo they may want to keep it uncommitted). The index and `.claude/settings.local.json` stay out of git.
 
 To remove everything except the index folders: `gw setup --remove`. To rebuild an index from scratch: `gw index <service> --force`.
 After setup, follow the instruction block in CLAUDE.md for code questions in this repo.

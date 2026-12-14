@@ -664,24 +664,15 @@ def tree(g, i, side, depth, args):
     return lines
 
 
-def rg_check(g, i):
+def text_check(g, i):
     """Text hits of the name that the graph did not account for: calls it could not type."""
     v = g.n[i]
     name = v["short"] if v["sub"] != "ctor" else v["name"].split(".")[-2]
-    if not shutil_which("rg"):
-        from .look import warn_rg
-        warn_rg()
-    if not shutil_which("rg") or not name.isidentifier():
+    if not name.isidentifier():
         return None
-    roots = [r[0] for r in json.loads(g.con.execute("select v from meta where k='roots'").fetchone()[0])]
     pat = rf"\bnew\s+{name}\s*[(<]" if v["sub"] == "ctor" else rf"(\.|^|[^\w.]){name}\s*\(|::{name}\b"
-    try:
-        from .look import CODE_GLOBS
-        gl = [x for c in CODE_GLOBS for x in ("-g", c)] + ["-g", "!node_modules", "-g", "!dist", "-g", "!*.d.ts"]
-        out = subprocess.run(["rg", "-n", "--no-heading"] + gl + ["-e", pat] + roots,
-                             capture_output=True, text=True, timeout=10).stdout
-    except Exception:
-        return None
+    from .look import CODE_GLOBS
+    found = look.search(g, pat, CODE_GLOBS)
     known = set()
     for x in g.n.values():
         if x["short"] == v["short"] and x["file"]:
@@ -700,19 +691,14 @@ def rg_check(g, i):
     decl = re.compile(rf"^\s*(@\w+(\([^)]*\))?\s+)*([\w.<>\[\],?]+\s+)+{name}\s*\([^)]*\)?\s*(throws\s+[\w., ]+)?\s*[;{{]?\s*$"
                       rf"|^\s*((export|default|public|private|protected|static|async|readonly|abstract|override|function|get|set)\s+)*\*?\s*{name}\s*(<[^>]*>)?\s*\(")
     extra = []
-    for ln in out.splitlines():
-        m = re.match(r"(.+?):(\d+):(.*)", ln)
-        if not m:
-            continue
-        rel = os.path.relpath(m.group(1), g.root)
-        no = int(m.group(2))
-        if (rel, no) in sites or decl.match(m.group(3)):
+    for rel, no, text in found:
+        if (rel, no) in sites or decl.match(text):
             continue  # resolved to another function with this name, or a declaration
         if (rel, no) in known or any(rel == g.n[x]["file"] and g.n[x]["line"] <= no <= g.n[x]["line"] + 2 for x in same):
             continue
-        if re.search(rf"\b(public|private|protected|static|void)\b[^=]*\b{name}\s*\(", m.group(3)):
+        if re.search(rf"\b(public|private|protected|static|void)\b[^=]*\b{name}\s*\(", text):
             continue  # a declaration of an unrelated method with the same name
-        extra.append((g.path(rel, no), m.group(3).strip()[:80]))
+        extra.append((g.path(rel, no), text.strip()[:80]))
     return extra
 
 
@@ -720,17 +706,12 @@ def g_short(f):
     return os.path.basename(f)
 
 
-def shutil_which(x):
-    from shutil import which
-    return which(x)
-
-
-def rg_lines(extra, args):
+def text_lines(extra, args):
     if extra is None:
         return []
     if not extra:
-        return ["rg: no other text hits"]
-    out = [f"rg: {len(extra)} text hit{'s' if len(extra) != 1 else ''} the graph could not tie to this fn (receiver type unknown or another class's {''}method):"]
+        return ["text search: no other hits"]
+    out = [f"text search: {len(extra)} hit{'s' if len(extra) != 1 else ''} the graph could not tie to this fn (receiver type unknown or another class's {''}method):"]
     for p, t in extra[: (None if args.all else 5)]:
         f, _, ln = p.rpartition(":")
         out.append(f"  {g_short(f)}:{ln}  {t}")
@@ -745,10 +726,10 @@ def cmd_callers(args):
     lines = [f"callers of {g.nm(i)}" + (f" (depth {args.d})" if args.d > 1 else "")]
     t = tree(g, i, "src", args.d, args)
     lines += t if t else ["  none in the graph"]
-    extra = None if args.no_rg else rg_check(g, i)
-    lines += rg_lines(extra, args)
+    extra = None if args.no_rg else text_check(g, i)
+    lines += text_lines(extra, args)
     emit(args, {"id": i, "callers": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "src", args.d).items() if k != i],
-                "rg_unmatched": extra}, "\n".join(lines))
+                "text_unmatched": extra}, "\n".join(lines))
 
 
 def cmd_callees(args):
@@ -924,10 +905,10 @@ def cmd_impact(args):
     if tests:
         ts, more = cap(tests, args, 8)
         lines.append("tests: " + ", ".join(g.n[t]["name"] for t in ts) + (f" {more.strip()}" if more else ""))
-    extra = None if args.no_rg or len(ids) > 1 else rg_check(g, ids[0])
-    lines += rg_lines(extra, args)
+    extra = None if args.no_rg or len(ids) > 1 else text_check(g, ids[0])
+    lines += text_lines(extra, args)
     emit(args, {"targets": ids, "fns": fns, "entries": [{"id": k, "label": g.n[k]["label"]} for k in ents],
-                "tests": tests, "rg_unmatched": extra}, "\n".join(lines))
+                "tests": tests, "text_unmatched": extra}, "\n".join(lines))
 
 
 def cmd_tests(args):
@@ -1098,7 +1079,7 @@ def cmd_grep(args):
     g = load(args)
     pat = " ".join(args.pattern)
     globs = look.CODE_GLOBS if args.code else None
-    hits = look.rg(g, pat, globs, fixed=args.F, icase=args.i, word=args.w)
+    hits = look.search(g, pat, globs, fixed=args.F, icase=args.i, word=args.w)
     if args.inn:
         sc = g.in_scope(args.inn)
         files = {g.c[c]["file"] for c in sc}
@@ -1135,7 +1116,7 @@ def template_hits(g, pat, globs):
         return None
     by_file = defaultdict(list)
     for fr in frs:
-        for f, l, t in look.rg(g, fr, globs, fixed=True):
+        for f, l, t in look.search(g, fr, globs, fixed=True):
             by_file[f].append((l, fr, t))
     best, best_n = [], 0
     for f, hs in by_file.items():
@@ -1168,10 +1149,10 @@ def cmd_uses(args):
         cls, mem = x.rsplit(".", 1)
         return uses_member(args, g, cls.split(".")[-1], mem)
     if CONST.match(x):
-        hits = look.rg(g, rf"\b{x}\b", look.CODE_GLOBS + ["*.yml", "*.yaml", "*.json"])
+        hits = look.search(g, rf"\b{x}\b", look.CODE_GLOBS + ["*.yml", "*.yaml", "*.json"])
         return _say(args, g, f"{x}: {len(hits)} uses", hits, skip=lambda f, l, t: t.lstrip().startswith("import "))
     if x[:1].isupper():
-        hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
+        hits = look.search(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
         own = {c["file"] for c in g.c.values() if c["name"] == x}
         hits = [h for h in hits if not h[2].lstrip().startswith(("import ", "package ")) and h[0] not in own]
         ps = sum(1 for v in g.n.values() if any(re.search(rf"\b{x}\b", p[0]) for p in v["params"]) and v["sub"] != "acc")
@@ -1181,7 +1162,7 @@ def cmd_uses(args):
     owners = [c for c in g.c.values() if x in json.loads(c["fields"] or "{}")]
     if len(owners) == 1:
         return uses_member(args, g, owners[0]["name"], x)
-    hits = look.rg(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
+    hits = look.search(g, rf"\b{re.escape(x)}\b", look.CODE_GLOBS + ["*.xml"])
     _say(args, g, f"{x}: {len(hits)} text uses" + (f" (a field in {len(owners)} classes: pass Class.{x})" if owners else ""), hits)
 
 
@@ -1201,14 +1182,14 @@ def uses_member(args, g, cls, mem):
                 seen.add((f, n))
     # other classes: Cls.MEM, and accessor calls the graph resolved to this class
     if CONST.match(mem):
-        for h in look.rg(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", look.CODE_GLOBS):
+        for h in look.search(g, rf"\b{re.escape(cls)}\.{re.escape(mem)}\b", look.CODE_GLOBS):
             if (h[0], h[1]) not in seen:
                 hits.append(h)
                 seen.add((h[0], h[1]))
     from .look import CODE_EXTS
     if any(f.endswith(CODE_EXTS[2:]) for f in files):  # TS/JS: obj.mem in files that name the class
         names = {cls}
-        for f, ln, t in look.rg(g, rf"\.{re.escape(mem)}\b", look.CODE_GLOBS):
+        for f, ln, t in look.search(g, rf"\.{re.escape(mem)}\b", look.CODE_GLOBS):
             if (f, ln) in seen or f in files:
                 continue
             if any(re.search(rf"\b{re.escape(n)}\b", "\n".join(_filetext(g, f))) for n in names):
@@ -1234,7 +1215,7 @@ def uses_member(args, g, cls, mem):
 def uses_config(args, g, key):
     from . import look
     defs = look.config_defs(g, key)
-    hits = look.rg(g, "${" + key, ["*.java", "*.kt", "*.xml", "*.yml", "*.yaml", "*.properties"], fixed=True)
+    hits = look.search(g, "${" + key, ["*.java", "*.kt", "*.xml", "*.yml", "*.yaml", "*.properties"], fixed=True)
     head = [f"config {key}"]
     for f, ln, k, val in defs[:8]:
         head.append(f"  defined {g.path(f, ln, short=True)}  {k}: {val[:60]}")
@@ -1256,7 +1237,7 @@ def uses_config(args, g, key):
     parts = key.split(".")
     for i in range(len(parts) - 1, 0, -1):
         pre = ".".join(parts[:i])
-        for f, ln, t in look.rg(g, rf'prefix\s*=\s*"{re.escape(pre)}"|ConfigurationProperties\(\s*"{re.escape(pre)}"', ["*.java"]):
+        for f, ln, t in look.search(g, rf'prefix\s*=\s*"{re.escape(pre)}"|ConfigurationProperties\(\s*"{re.escape(pre)}"', ["*.java"]):
             hits.append((f, ln, t))
             fields.append((f, re.sub(r"[-_](\w)", lambda m: m.group(1).upper(), parts[i])))
     out = list(hits)
@@ -1636,7 +1617,7 @@ def main(argv=None):
 
     ref = lambda p: p.add_argument("ref", help="id, Class.method, method, or entry label like 'GET /owners'")
     depth = lambda d: (lambda p: p.add_argument("-d", type=int, default=d, help="depth"))
-    norg = lambda p: p.add_argument("--no-rg", action="store_true", help="skip the ripgrep cross-check")
+    norg = lambda p: p.add_argument("--no-text", "--no-rg", dest="no_rg", action="store_true", help="skip the text-search cross-check")
     p = add("index", cmd_index, "build or refresh the index for a service directory")
     p.add_argument("dir", nargs="?", default=".")
     p.add_argument("--lib", action="append", help="extra source dir (shared module); only what the service reaches is kept")
@@ -1652,7 +1633,7 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this (with a ripgrep cross-check)", ref, depth(1), norg)
+    add("callers", cmd_callers, "who calls this (cross-checked with a text search)", ref, depth(1), norg)
     add("callees", cmd_callees, "what this calls", ref, depth(1))
     add("trace", cmd_trace, "call tree down from an entry point or function", ref, depth(8))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
