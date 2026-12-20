@@ -1,0 +1,7 @@
+java.lang.NullPointerException: Cannot invoke "java.lang.Long.longValue()" because "deptId" is null
+	at vip.eladmin.system.service.impl.AuthorizationServiceImpl.checkUserUpdate(AuthorizationServiceImpl.java:465)
+	at vip.eladmin.system.service.impl.UserServiceImpl.update(UserServiceImpl.java:231)
+	at vip.eladmin.system.service.impl.UserServiceImpl$$SpringCGLIB$$0.update(<generated>)
+	at vip.eladmin.system.controller.UserController.updateUser(UserController.java:156)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:885)
