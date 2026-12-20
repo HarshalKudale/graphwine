@@ -50,9 +50,7 @@ class G:
             b = os.path.basename(rel)
             if self._base.get(b) == 1:
                 return b + (f":{line}" if line else "")
-        p = os.path.relpath(os.path.join(self.root, rel))
-        if len(p) > len(rel) + 3:
-            p = rel
+        p = rel_cwd(self.root, rel)
         return p + (f":{line}" if line else "") + (f"-{end}" if end and end != line else "")
 
     def tag(self, i):
@@ -107,6 +105,15 @@ class G:
             fail("\n".join(lines))
         return hits[0]
 
+    def many(self, ref, kinds=None):
+        """Like one(), but a name that matches overloads of one method (same class, same name) gives all of them,
+        so `gw callers RedisService.del` answers for every del instead of asking for an id."""
+        hits = self.resolve(ref, kinds)
+        if len(hits) > 1 and all(self.n[h]["kind"] in ("fn", "entry") for h in hits) \
+                and len({(self.n[h]["owner"], self.n[h]["short"]) for h in hits}) == 1:
+            return hits
+        return [self.one(ref, kinds)]
+
     def container(self, ref):
         ref = ref.strip().rstrip("/")
         cs = list(self.c.values())
@@ -146,6 +153,20 @@ class G:
                     ids.add(c["id"])
                     changed = True
         return ids
+
+
+def rel_cwd(root, rel):
+    """A file path as the caller can open it: relative to the current folder (where the agent runs gw), with / separators.
+    Paths in the index are relative to the service folder, and a shared module's start with ../, so printing them as stored
+    sends a reader at the repo root to the wrong place."""
+    p = os.path.normpath(os.path.join(root, rel))
+    try:
+        r = os.path.relpath(p)
+    except ValueError:  # another drive on Windows
+        r = p
+    if r.startswith(".." + os.sep + ".." + os.sep + ".."):
+        r = p
+    return r.replace("\\", "/")
 
 
 def fail(msg):
@@ -200,12 +221,26 @@ def load(args):
     con, n = build.ensure(root)
     if n:
         print(f"(reindexed {n} changed file{'s' if n != 1 else ''})", file=sys.stderr)
+    args._root = root
     return G(root, con)
+
+
+def _with_paths(x, root):
+    """JSON: next to every "file" (relative to the service folder, as stored) add "path", relative to the current folder."""
+    if isinstance(x, dict):
+        out = {k: _with_paths(v, root) for k, v in x.items()}
+        if isinstance(x.get("file"), str) and x["file"] and "path" not in x:
+            out["path"] = rel_cwd(root, x["file"])
+        return out
+    if isinstance(x, list):
+        return [_with_paths(v, root) for v in x]
+    return x
 
 
 def emit(args, data, text):
     if args.json:
-        print(json.dumps(data, indent=None, default=str))
+        root = getattr(args, "_root", None)
+        print(json.dumps(_with_paths(data, root) if root else data, indent=None, default=str))
     else:
         print(text.rstrip())
 
@@ -331,7 +366,14 @@ def cmd_find(args):
         # loose matches only when nothing matched well: a substring hit never buries an exact one
         found = [f for f in found if f[1] <= max(top, 4)] if top <= 3 else found
     found.sort()
+    ntest = 0
+    if want != "test" and not args.all and any(not f[0] for f in found):
+        # tests last, and as a count when real code matched: they fill the list and rarely answer "where is X"
+        ntest = sum(1 for f in found if f[0])
+        found = [f for f in found if not f[0]]
     shown, more = cap(found, args, 10)
+    if ntest:
+        more = (more + "\n" if more else "") + f"  +{ntest} test{'s' if ntest != 1 else ''} (gw find {q} --kind test, or gw tests FN)"
 
     def line(f):
         if f[5]:
@@ -543,23 +585,33 @@ def fmt_edge(g, e, side):
 
 def cmd_node(args):
     g = load(args)
-    ids = [g.one(r) for r in args.ref]
+    ids = [i for r in args.ref for i in g.many(r)]
     emit(args, [dict(g.n[i], callers=g.inn[i], calls=g.out[i]) for i in ids], "\n".join(card(g, i, args.all) for i in ids))
 
 
 def cmd_src(args):
+    """The source of one or more functions (several names in one call; overloads of a name all come back)."""
     g = load(args)
-    i = g.one(args.ref)
-    v = g.n[i]
-    if not v["file"]:
-        fail(f"{v['name']} is external; no source")
-    lines = build.src_lines(os.path.join(g.root, v["file"]))
-    body = lines[v["line"] - 1:v["end"]]
+    ids = []
+    for r in args.ref:
+        for i in g.many(r):
+            # an interface method has no body: show what runs, its implementations (a few)
+            impl = [e["dst"] for e in g.out[i] if e["kind"] == "dispatch"] if g.n[i]["sub"] == "abstract" else []
+            ids += [x for x in ([i] + impl[:3]) if x not in ids]
+    out, docs = [], []
+    for i in ids:
+        v = g.n[i]
+        if not v["file"]:
+            out.append(f"// {v['name']} is external; no source")
+            continue
+        lines = build.src_lines(os.path.join(g.root, v["file"]))
+        body = lines[v["line"] - 1:v["end"]]
+        docs.append({"id": i, "file": v["file"], "line": v["line"], "src": "\n".join(body)})
+        out.append(f"// {g.path(v['file'], v['line'], v['end'])}\n" + "\n".join(body))
     if args.json:
-        emit(args, {"id": i, "file": v["file"], "line": v["line"], "src": "\n".join(body)}, "")
+        emit(args, docs[0] if len(docs) == 1 and len(args.ref) == 1 else docs, "")
     else:
-        print(f"// {g.path(v['file'], v['line'], v['end'])}")
-        print("\n".join(body))
+        print("\n\n".join(out))
 
 
 def full_sig(v):
@@ -784,14 +836,22 @@ def text_lines(extra, args):
 
 def cmd_callers(args):
     g = load(args)
-    i = g.one(args.ref)
-    lines = [f"callers of {g.nm(i)}" + (f" (depth {args.d})" if args.d > 1 else "")]
-    t = tree(g, i, "src", args.d, args)
-    lines += t if t else ["  none in the graph"]
-    extra = None if args.no_rg else unresolved_calls(g, i)
+    ids = g.many(args.ref)
+    lines, docs = [], []
+    for i in ids:
+        lines.append(f"callers of {g.nm(i)}" + (f" {g.n[i]['sig'][:90]}" if len(ids) > 1 else "") + (f" (depth {args.d})" if args.d > 1 else ""))
+        t = tree(g, i, "src", args.d, args)
+        lines += t if t else ["  none in the graph"]
+        docs.append({"id": i, "callers": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "src", args.d).items() if k != i]})
+    extra = None
+    if not args.no_rg:
+        for i in ids:
+            x = unresolved_calls(g, i)
+            if x is not None:
+                extra = (extra or []) + [y for y in x if y not in (extra or [])]
     lines += text_lines(extra, args)
-    emit(args, {"id": i, "callers": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "src", args.d).items() if k != i],
-                "unresolved_calls": extra}, "\n".join(lines))
+    docs[0]["unresolved_calls"] = extra
+    emit(args, docs[0] if len(docs) == 1 else docs, "\n".join(lines))
 
 
 def cmd_callees(args):
@@ -928,7 +988,7 @@ def cmd_touches(args):
 
 def cmd_impact(args):
     g = load(args)
-    ids = [g.one(r) for r in args.ref]
+    ids = [i for r in args.ref for i in g.many(r)]
     up = {}
     for i in ids:
         for k, (d, e) in walk(g, i, "src", args.d).items():
@@ -1326,7 +1386,8 @@ def cmd_stack(args):
         text = args.file  # the trace itself, passed as one quoted argument
     else:
         text = sys.stdin.read()
-    fr = re.compile(r"at\s+([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
+    # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
+    fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
     nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
@@ -1430,6 +1491,9 @@ def cmd_stack(args):
                 lines.append(s[:160])
             continue
         cls, meth, _, ln = m.group(1), m.group(2), m.group(3), int(m.group(4) or 0)
+        if "$$" in cls or "$Proxy" in cls or m.group(3) == "<generated>":
+            skipped += 1  # a Spring CGLIB or JDK proxy around a project class: generated code, no line to show
+            continue
         cs = byfqn.get(cls.replace("$", ".")) or byfqn.get(cls.split("$")[0])
         node = None
         if cs:
@@ -1570,7 +1634,7 @@ def main(argv=None):
             lambda p: p.add_argument("--kind", help="entry|fn|class|ext|test|db|http|queue"),
             lambda p: p.add_argument("-n", type=int))
     p = add("node", cmd_node, "one card per function: signature, what it does, callers, calls", lambda p: p.add_argument("ref", nargs="+"))
-    add("src", cmd_src, "print just this function's source", ref)
+    add("src", cmd_src, "print just these functions' source (one or more)", lambda p: p.add_argument("ref", nargs="+"))
     add("ls", cmd_ls, "functions in a class, file or package", lambda p: p.add_argument("target"),
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
@@ -1622,7 +1686,74 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if not hasattr(args, "json"):
         args.json = False
+    if args.cmd in FANOUT and not args.C and find_root(".") is None:
+        below = find_below(".")
+        if len(below) > 1:
+            return fan_out(args, below)
     args.fn(args)
+
+
+# Commands that read one index. Run at a monorepo root above several indexes, they run in each and keep the answers.
+FANOUT = {"stats", "find", "node", "src", "ls", "callers", "callees", "trace", "path", "touches", "impact", "tests", "changed",
+          "takes", "returns", "entries", "loose", "recursion", "at", "apis", "ext", "stack"}
+EMPTY = re.compile(r"^(0 |nothing in the graph|no |none\b)|^\S+.*\n  none in the graph$|no project frames", re.I)
+
+
+def fan_out(args, roots):
+    """Several indexes below the current folder and no -C: ask each one. A name that only one service has is answered
+    from that service alone, so an agent at the repo root needs no -C; a list (apis, ext, find) comes back per service."""
+    import contextlib
+    import copy
+    import io
+    piped = None
+    if args.cmd in ("at", "stack") and not getattr(args, "places", None) and not getattr(args, "file", None):
+        piped = sys.stdin.buffer.read()
+    res = []
+    for r in roots:
+        a = copy.copy(args)
+        a.C = r
+        buf = io.StringIO()
+        code = 0
+        if piped is not None:
+            sys.stdin = io.TextIOWrapper(io.BytesIO(piped), encoding="utf-8", errors="replace")
+        try:
+            with contextlib.redirect_stdout(buf):
+                a.fn(a)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
+        res.append((os.path.relpath(r).replace("\\", "/"), code, buf.getvalue().strip()))
+    def empty(out):
+        if args.json:
+            return False
+        if args.cmd == "at":  # places outside this service come back with no function: not an answer
+            return not re.search(r"^  \S+ \w{4}  ", out, re.M)
+        return bool(EMPTY.search(out))
+    ok = [x for x in res if (x[1] == 0 or "; pass an id:" in x[2]) and x[2] and not empty(x[2])]
+    if not ok:
+        ok = [x for x in res if x[1] == 0 and x[2]]
+        if not ok:  # not found anywhere: say so once, with the first index's hint
+            msg = res[0][2] if res else ""
+            fail(f"not in any of the {len(res)} indexes below here ({', '.join(x[0] for x in res)}).\n" + msg)
+        if len({x[2] for x in ok}) == 1:  # the same empty answer everywhere
+            ok = ok[:1]
+    if args.json:
+        if len(ok) == 1:
+            print(ok[0][2])
+        else:
+            docs = []
+            for name, _, out in ok:
+                try:
+                    docs.append({"index": name, "result": json.loads(out)})
+                except ValueError:
+                    docs.append({"index": name, "text": out})
+            print(json.dumps({"indexes": docs}, default=str))
+        return
+    groups = {}
+    for name, _, out in ok:  # a shared module answers the same in every service that uses it: print it once
+        groups.setdefault(out, []).append(name)
+    for n, (out, names) in enumerate(groups.items()):
+        print(("\n" if n else "") + f"[{', '.join(names)}]")
+        print(out)
 
 
 if __name__ == "__main__":
