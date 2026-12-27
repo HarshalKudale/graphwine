@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>graphwine docs: install, setup, commands</title>
+<meta name="description" content="Install graphwine with pip, set it up in a repo with gw setup or the /graphwine Claude Code skill, and use gw callers, trace, impact, sites, stack, field, config and the map. PATH help for macOS, Linux and Windows, and how to uninstall.">
+<link rel="canonical" href="https://harshalkudale.github.io/graphwine/docs.html">
+<meta name="theme-color" content="#04140d">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="graphwine">
+<meta property="og:title" content="graphwine docs: install, setup, commands">
+<meta property="og:description" content="Install, set up a repo, every gw command, and uninstall.">
+<meta property="og:url" content="https://harshalkudale.github.io/graphwine/docs.html">
+<meta property="og:image" content="https://harshalkudale.github.io/graphwine/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#doc">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="graphwine home"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#logo"/></svg>graphwine</a>
+    <nav class="nav" aria-label="Main">
+      <a class="opt" href="./#examples">Examples</a>
+      <a class="opt" href="./#map">Map</a>
+      <a href="./#benchmarks">Benchmarks</a>
+      <a href="docs.html" aria-current="page">Docs</a>
+      <a class="gh" href="https://github.com/HarshalKudale/graphwine">GitHub</a>
+    </nav>
+  </div>
+</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#04140d"/><path d="M9 16c5 0 5-8 10-8M9 16c5 0 5 8 10 8M19 8h4M19 24h4" stroke="#5f7a6e" stroke-width="2" fill="none" stroke-linecap="round"/><rect x="4" y="13" width="8" height="6" rx="1.5" fill="#00a86b"/><rect x="17" y="5" width="8" height="6" rx="1.5" fill="#0d2a1f" stroke="#2fd08f" stroke-width="1.5"/><rect x="17" y="21" width="8" height="6" rx="1.5" fill="#ff5c93"/></symbol></svg>
+
+<div class="wrap doc">
+  <nav class="toc" aria-label="On this page">
+    <ol>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#path">If gw is not found</a></li>
+      <li><a href="#setup">Set up a repo</a></li>
+      <li><a href="#current">How the index stays current</a></li>
+      <li><a href="#commands">Commands</a></li>
+      <li><a href="#services">Several services</a></li>
+      <li><a href="#marks">Output marks</a></li>
+      <li><a href="#map">The map</a></li>
+      <li><a href="#agents">Other agents</a></li>
+      <li><a href="#uninstall">Uninstall</a></li>
+      <li><a href="#gaps">Known gaps</a></li>
+    </ol>
+  </nav>
+  <article id="doc">
+    <h1>Docs</h1>
+    <p class="mut">graphwine maps a backend service from its entry points into one call graph. It needs Python 3.9 or newer and git, and nothing else: no separate search tool and no account.</p>
+
+    <h2 id="install">Install</h2>
+    <p>Once per machine. Use <code>python</code> instead of <code>python3</code> on Windows.</p>
+    <div class="codeblock"><pre id="d1">python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"
+gw skill install</pre><button class="btn copy" type="button" data-copy="d1">Copy</button></div>
+    <p><code>gw skill install</code> adds the <code>/graphwine</code> skill to Claude Code. To update later, run the same pip command with <code>--upgrade --force-reinstall</code> added. Check with <code>gw --version</code>.</p>
+    <p>If pip refuses with "externally-managed-environment" (Homebrew Python, Debian, Ubuntu), install into a virtual environment and put its <code>bin</code> folder on PATH as shown in the next section:</p>
+    <div class="codeblock"><pre id="d2">python3 -m venv ~/.graphwine-venv &amp;&amp; ~/.graphwine-venv/bin/pip install "git+https://github.com/HarshalKudale/graphwine"</pre><button class="btn copy" type="button" data-copy="d2">Copy</button></div>
+
+    <h2 id="path">If gw is not found</h2>
+    <p>pip installs <code>gw</code> into a scripts folder and warns when that folder is not on PATH ("The script gw is installed in '...' which is not on PATH"). graphwine works without it, as <code>python3 -m graphwine ...</code>, but the git hooks and Claude Code hooks call <code>gw</code>, so add the folder the warning names to PATH.</p>
+    <h3>macOS and Linux</h3>
+    <p>The folder is usually <code>~/.local/bin</code> (Linux) or <code>~/Library/Python/3.X/bin</code> (macOS). Add it to your shell profile, with FOLDER replaced by the folder from the warning, then open a new terminal:</p>
+    <div class="codeblock"><pre id="d3">echo 'export PATH="$PATH:FOLDER"' &gt;&gt; ~/.zshrc</pre><button class="btn copy" type="button" data-copy="d3">Copy</button></div>
+    <p class="mut">Use <code>~/.bashrc</code> for bash.</p>
+    <h3>Windows</h3>
+    <p>The folder looks like <code>C:\Users\you\AppData\Roaming\Python\Python312\Scripts</code>, or with Python from the Microsoft Store, <code>C:\Users\you\AppData\Local\Packages\PythonSoftwareFoundation.Python.3.12_...\LocalCache\local-packages\Python312\Scripts</code>. These two PowerShell lines find the folder and add it to your PATH; then open a new terminal:</p>
+    <div class="codeblock"><pre id="d4">$s = python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))"
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$s", 'User')</pre><button class="btn copy" type="button" data-copy="d4">Copy</button></div>
+    <p class="mut">Or by hand: open Start, search "Edit environment variables for your account", select Path, choose Edit, then New, paste the folder from the warning and press OK.</p>
+
+    <h2 id="setup">Set up a repo</h2>
+    <p>In any repo, type <code>/graphwine</code> in Claude Code, or run <code>gw setup</code> from the repo root (<code>gw setup --dry-run</code> shows the plan first). It:</p>
+    <ul>
+      <li>finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),</li>
+      <li>indexes each one into <code>&lt;service&gt;/.graphwine/</code>, which git-ignores itself,</li>
+      <li>writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,</li>
+      <li>adds the Claude Code hint hooks to <code>.claude/settings.local.json</code> (your own file, kept out of git),</li>
+      <li>adds post-checkout, post-merge and post-rewrite git hooks that refresh the index in the background (skipped when the repo's hooks folder is committed and shared, such as a <code>.githooks</code> folder set as <code>core.hooksPath</code>).</li>
+    </ul>
+    <p><code>gw setup --remove</code> takes all of that out again (the index folders stay). To index by hand: <code>gw index path/to/service --lib path/to/shared-lib</code>.</p>
+    <p>graphwine has no text search of its own: <code>gw find</code> looks only at the graph's names (functions, classes, routes, externals), and for text in files you use grep or rg as usual. To see where grep hits sit in the graph, pipe them in: <code>grep -rn TEXT src | gw at</code>.</p>
+
+    <h2 id="current">How the index stays current</h2>
+    <p>Every gw command checks each source file's size and modification time and re-parses only the files that changed, then relinks the graph from the cached per-file results: about 0.1 s when nothing changed, under a second for a few changed files on a 1,000-file service. So the index always matches the working tree you have checked out, and two people, or two branches, each get the graph of their own code.</p>
+    <p>The git hooks only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit.</p>
+
+    <h2 id="commands">Commands</h2>
+    <p class="mut">Run gw from the repo root. File paths in its answers are relative to the folder you run it in, so they open as printed. Add <code>--json</code> for machine output.</p>
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th scope="col">Command</th><th scope="col">What it answers</th></tr></thead>
+      <tbody>
+        <tr><td><code>gw find NAME</code></td><td>Functions, classes, routes and externals by name (exact, then prefix; not file contents).</td></tr>
+        <tr><td><code>gw type CLASS</code></td><td>A class's fields (line, column), table, mappers, look-alike DTOs, APIs that take or return it.</td></tr>
+        <tr><td><code>gw field CLASS.f</code></td><td>Every read and write of a field through getters, setters, records and builders, with code.</td></tr>
+        <tr><td><code>gw sites FN</code></td><td>Every place to edit when FN changes: interface, implementations, call sites with code, tests.</td></tr>
+        <tr><td><code>gw config [key]</code></td><td>Spring config keys the code reads: value per profile file, reading functions, endpoints.</td></tr>
+        <tr><td><code>gw node FN</code></td><td>Signature, does, takes, returns, throws, callers, calls, entry points.</td></tr>
+        <tr><td><code>gw src FN [FN ...]</code></td><td>Just those functions' source (an interface method brings its implementations).</td></tr>
+        <tr><td><code>gw ls CLASS|FILE</code></td><td>Methods of a class or file (<code>--public</code> <code>--fields</code> <code>--callers</code>).</td></tr>
+        <tr><td><code>gw callers FN -d 3</code></td><td>Callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP.</td></tr>
+        <tr><td><code>gw callees FN</code><br><code>gw trace FN</code></td><td>Down to database, HTTP, queue and cache calls. Trace goes on into the repo's other services over HTTP (<code>--local</code> stays).</td></tr>
+        <tr><td><code>gw impact FN</code></td><td>Entry points, paths and tests a change touches, with the command that runs those tests.</td></tr>
+        <tr><td><code>gw path A B</code></td><td>Shortest call path.</td></tr>
+        <tr><td><code>gw tests FN</code></td><td>Tests that reach a function, and the command that runs them (Maven, Gradle, Nx, Jest, Vitest).</td></tr>
+        <tr><td><code>gw takes TYPE</code><br><code>gw returns TYPE</code></td><td>Functions that take or return a type.</td></tr>
+        <tr><td><code>gw touches db|redis|http|NAME</code></td><td>Endpoints reaching a table, mapper or cache (<code>--writes</code> <code>--reads</code>).</td></tr>
+        <tr><td><code>gw apis [text]</code></td><td>Every HTTP API, with handler and body type.</td></tr>
+        <tr><td><code>gw ext</code></td><td>Every external system: databases, caches, HTTP clients, queues.</td></tr>
+        <tr><td><code>grep -rn TEXT . | gw at</code></td><td>The functions and entry points your grep or rg hits sit in (or <code>gw at FILE:LINE ...</code>).</td></tr>
+        <tr><td><code>gw stack "TRACE"</code></td><td>Map a pasted stack trace to code, conditions, catches and endpoints.</td></tr>
+        <tr><td><code>gw recursion [text]</code></td><td>Recursive functions and call cycles: what stops each one, rough cost, risks.</td></tr>
+        <tr><td><code>gw entries</code> <code>gw loose</code><br><code>gw changed [git range]</code></td><td>Entry points, functions no entry point reaches, and the impact of the functions a git diff changed.</td></tr>
+        <tr><td><code>gw serve</code></td><td>The 2D map at <code>127.0.0.1:7878</code> (<code>--port</code> to change it).</td></tr>
+        <tr><td><code>gw export out.html dirs</code></td><td>One static HTML map.</td></tr>
+        <tr><td><code>gw setup</code> <code>gw skill</code></td><td>One-step repo setup, and the <code>/graphwine</code> skill for Claude Code.</td></tr>
+        <tr><td><code>gw hook</code></td><td>Just the Claude Code hint hooks (<code>gw setup</code> adds them).</td></tr>
+        <tr><td><code>gw instructions</code></td><td>Print the agent instruction block, for other agents.</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2 id="services">Several services in one repo</h2>
+    <p>In a repo with several services (a Maven multi-module repo with several apps, an Nx workspace), gw run at the root asks every index. A function only one service has is answered from that service; a list (<code>apis</code>, <code>ext</code>, <code>find</code>, <code>entries</code>) comes back per service under its name; and code in a shared module answers once for all the services that use it. <code>-C DIR</code> asks one service. A name that matches several overloads of one method (<code>RedisService.del</code>) answers for all of them.</p>
+    <p>An HTTP call one service makes (a Feign client, RestTemplate, WebClient, fetch) is matched to the route in a sibling service's index by the host it names (Feign client name, <code>http://customers-service</code>, <code>localhost:PORT</code>) and the path, with that service's context path (from its application.yml, or the config server's <code>&lt;name&gt;.yml</code>) taken off. <code>gw trace</code> continues into the handler; <code>gw callers</code>, <code>gw impact</code> and <code>gw sites</code> on a route list the services that call it.</p>
+
+    <h2 id="marks">Output marks</h2>
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th scope="col">Mark</th><th scope="col">Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>?</code></td><td>Guessed edge.</td></tr>
+        <tr><td><code>(if)</code></td><td>Conditional call.</td></tr>
+        <tr><td><code>(impl)</code></td><td>Interface dispatch.</td></tr>
+        <tr><td><code>↻</code></td><td>A call to itself (recursion).</td></tr>
+        <tr><td><code>↺</code></td><td>In a trace: a function already shown above, not expanded again.</td></tr>
+        <tr><td><code>⇒</code></td><td>In a trace: an interface call and the implementation it dispatches to.</td></tr>
+        <tr><td><code>[db]</code> <code>[redis]</code> <code>[http]</code></td><td>A call that leaves the service.</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2 id="map">The map</h2>
+    <p><code>gw serve</code> opens the map in your browser. Entry points sit on the left and what leaves the service on the right. Views: Map (every function, filtered by entry point type), Trace (one entry point's flow), Path (the ways between two functions), Impact (what a change touches) and Class (one class). Nodes never move; views only hide and show. The bar at the bottom shows the gw command that answers the same question for an agent.</p>
+    <p><code>gw export out.html dirs</code> writes the same map as one HTML file with no outside requests. The demos on this site were made that way: <a href="demo/mall-admin.html">mall-admin</a> and <a href="demo/petclinic.html">spring-petclinic-microservices</a>.</p>
+
+    <h2 id="agents">Other agents</h2>
+    <p><code>gw setup</code> writes the instruction block into CLAUDE.md, and into AGENTS.md if the repo has one. For any other agent, <code>gw instructions</code> prints the same block to paste into its instruction file. If <code>gw</code> is not on PATH, <code>python3 -m graphwine</code> works in its place everywhere.</p>
+
+    <h2 id="uninstall">Uninstall</h2>
+    <ol>
+      <li>In each repo where you ran setup: <code>gw setup --remove</code>. It takes out the CLAUDE.md block, the Claude Code hooks and the git hooks.</li>
+      <li><code>gw skill remove</code> takes out the <code>/graphwine</code> skill. If you ever ran <code>gw hook install --scope user</code>, also run <code>gw hook remove --scope user</code>.</li>
+      <li><code>python3 -m pip uninstall graphwine</code> (<code>python -m pip uninstall graphwine</code> on Windows; if you used the virtual environment, delete <code>~/.graphwine-venv</code>).</li>
+      <li>Delete the index folders by hand, from a repo's root:
+        <div class="codeblock"><pre id="d5">find . -type d -name .graphwine -prune -exec rm -rf {} +</pre><button class="btn copy" type="button" data-copy="d5">Copy</button></div>
+        <p class="mut">Windows PowerShell:</p>
+        <div class="codeblock"><pre id="d6">Get-ChildItem -Recurse -Directory -Force -Filter .graphwine | Remove-Item -Recurse -Force</pre><button class="btn copy" type="button" data-copy="d6">Copy</button></div>
+      </li>
+    </ol>
+    <p class="mut">If <code>gw</code> is not on PATH, use <code>python3 -m graphwine</code> in its place for steps 1 and 2.</p>
+
+    <h2 id="gaps">Known gaps</h2>
+    <ul>
+      <li>Python is not supported yet.</li>
+      <li><code>gw type</code>, <code>gw field</code> and <code>gw config</code> are Java only.</li>
+      <li>Direct field access and Spring EL bean references (<code>@el.check</code>) are not tracked.</li>
+      <li>Recursion bounds and costs are read from the code's shape, so they are estimates.</li>
+      <li>Writes made by reflection are flagged, not resolved.</li>
+      <li>The unresolved-calls list under <code>gw callers</code> is noisy for common method names such as <code>get</code> (static calls on library classes, such as <code>FileUtil.del</code>, are left out).</li>
+      <li>RedisTemplate setup calls are counted as Redis operations.</li>
+      <li>In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.</li>
+    </ul>
+  </article>
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>graphwine</span>
+    <a href="https://github.com/HarshalKudale/graphwine">Source on GitHub</a>
+    <a href="./">Home</a>
+    <a href="https://github.com/HarshalKudale/graphwine/issues">Issues</a>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>
