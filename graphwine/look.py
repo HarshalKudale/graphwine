@@ -213,7 +213,10 @@ def group(g, hits, all_=False, per=2, max_fns=20, skip=None):
     if lim and len(order) > lim:
         lines.append(f"  +{len(order) - lim} more functions (--all)")
     for c, hs in sorted(cls.items(), key=lambda x: g.c[x[0]]["name"]):
-        lines.append(f"  class {g.c[c]['name']} (fields/annotations)  {g.path(g.c[c]['file'], short=True)}")
+        shared = g.c[c]["file"].replace("\\", "/").startswith("../")
+        # in a shared module, only the methods this service reaches are kept: a line in a method it never calls lands here
+        what = "fields/annotations, or a method this service never calls" if shared else "fields/annotations"
+        lines.append(f"  class {g.c[c]['name']} ({what})  {g.path(g.c[c]['file'], short=True)}")
         for ln, t in hs[: (None if all_ else per)]:
             lines.append(f"      :{ln}  {t[:110]}")
     for f, hs in sorted(files.items()):

@@ -105,7 +105,10 @@ def _dash_c(root, cwd):
     cwd = os.path.abspath(cwd)
     if cwd == root or cwd.startswith(root + os.sep):
         return ""
-    return f"-C {_q(os.path.relpath(root, cwd))} "
+    rel = os.path.relpath(root, cwd)
+    if not rel.startswith("..") and rel.count(os.sep) < 3:
+        return ""  # gw finds indexes below the current folder by itself (and asks each one when there are several)
+    return f"-C {_q(rel)} "
 
 
 def hook_run(kind):
@@ -121,8 +124,8 @@ def hook_run(kind):
                                  "what it reaches, what a change affects) in a few lines. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         elif roots:
             rel = ", ".join(_q(os.path.relpath(r, cwd)) for r in roots)
-            _say("SessionStart", f"graphwine indexes in this repo: {rel}. {CMDS} with `-C <dir>` (or from inside that folder) answer "
-                                 "call-graph questions. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
+            _say("SessionStart", f"graphwine indexes in this repo: {rel}. {CMDS} run here answer call-graph questions from the service "
+                                 "that has the name (`-C <dir>` asks one service). Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         return
     tool, ti = data.get("tool_name"), data.get("tool_input") or {}
     if tool == "Grep":
@@ -131,7 +134,7 @@ def hook_run(kind):
         word = re.fullmatch(r"(?:\\b)?([A-Za-z_]\w*)(?:\\s\*\\\(|\\\(|\(|\\b)?", pat)
         if roots and word:
             n = word.group(1)
-            c = _dash_c(roots[0], cwd) if len(roots) == 1 else "-C <service> "
+            c = _dash_c(roots[0], cwd) if len(roots) == 1 else ("" if all(not _dash_c(r, cwd) for r in roots) else "-C <service> ")
             _say("PostToolUse", f"graphwine (optional): if you need who calls {n} or which endpoints reach it, `gw {c}callers {n}`; "
                                    f"to place grep hits in functions and endpoints, pipe grep -n output into `gw {c}at`.")
     elif tool == "Read":

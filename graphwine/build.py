@@ -15,7 +15,7 @@ from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "27"  # extractor output version; a change re-parses every file
+XV = "28"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -169,6 +169,28 @@ def ensure(root, libs=None, force=False, quiet=False):
     return con, len(changed) + len(gone)
 
 
+# Annotations on an annotation type that say nothing about what it stands for.
+JAVA_META_SKIP = {"Target", "Retention", "Documented", "Inherited", "Repeatable", "AliasFor", "Deprecated", "SuppressWarnings"}
+
+
+def expand_annots(annots, meta, depth=0):
+    """[name, args] list plus what each composed annotation stands for. Its own arguments (value, path, ...) win over the
+    meta-annotation's, which is what Spring's @AliasFor does for mapping annotations."""
+    out = [a for a in annots]
+    have = {a[0] for a in annots}
+    for name, args in annots:
+        if name not in meta or depth > 3:
+            continue
+        for mname, margs in expand_annots(meta[name], meta, depth + 1):
+            if mname in have:
+                continue
+            merged = dict(margs or {})
+            merged.update({k: v for k, v in (args or {}).items() if v not in ("", [], None)})
+            out.append([mname, merged])
+            have.add(mname)
+    return out
+
+
 class Graph(TSMixin):
     def __init__(self, files, root, roots=()):
         self.root = root
@@ -176,6 +198,7 @@ class Graph(TSMixin):
         self.simple = defaultdict(list)
         self.by_pkg = defaultdict(set)
         self.prep_ts(files, roots or [[root, 0]])
+        meta = self.meta_annotations(files)
         for path, lib, f in files:
             tsf = f.get("lang") == "ts"
             is_test = ts.is_test_path(path) if tsf else "/src/test/" in path.replace("\\", "/")
@@ -183,6 +206,10 @@ class Graph(TSMixin):
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
                          static_imports=f["static_imports"], lib=lib, test=is_test, **f.get("tsctx", {}))
+                if meta and not tsf:  # composed annotations (@AnonymousPostMapping = @RequestMapping(method=POST)): add what they stand for
+                    t["annots"] = expand_annots(t["annots"], meta)
+                    t["methods"] = [dict(m, annots=expand_annots(m["annots"], meta)) if any(a[0] in meta for a in m["annots"]) else m
+                                    for m in t["methods"]]
                 self.types[fqn] = t
                 self.simple[t["name"].split(".")[-1]].append(fqn)
                 self.by_pkg[f["package"]].add(fqn)
@@ -195,6 +222,20 @@ class Graph(TSMixin):
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
+
+    @staticmethod
+    def meta_annotations(files):
+        """Project annotation types that carry a Spring annotation themselves (a composed annotation), by simple name."""
+        meta = {}
+        for _, _, f in files:
+            if f.get("lang") == "ts":
+                continue
+            for t in f["types"]:
+                if t["kind"] == "annotation" and t["annots"]:
+                    own = [a for a in t["annots"] if a[0] not in JAVA_META_SKIP]
+                    if own:
+                        meta[t["name"].split(".")[-1]] = own
+        return meta
 
     # ---------- types ----------
     def resolve_type(self, name, ctx):
@@ -315,9 +356,9 @@ class Graph(TSMixin):
         self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = t.get("lang") != "ts" and spring.is_repo_iface(t, ext) or (t.get("lang") != "ts" and
+            self.repo[fqn] = not spring.is_mapstruct(t) and (t.get("lang") != "ts" and spring.is_repo_iface(t, ext) or (t.get("lang") != "ts" and
                 t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
-                and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"]))
+                and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"])))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
             for m in t["methods"]:
                 key = self.mkey(t, m)
@@ -534,13 +575,55 @@ class Graph(TSMixin):
                 return self.types[cls]["consts"].get(name)
         return None
 
+    def const_ref(self, ref, ctx):
+        """(value, owning type) of a constant named NAME or Type.NAME (Type.Inner.NAME), else (None, None).
+        Also finds a constant by bare name in another class when only one class in the project has it."""
+        if "." in ref:
+            cls, _, nm = ref.rpartition(".")
+            fq = self.resolve_type(cls, ctx)
+            if fq and nm in self.types[fq].get("consts", {}):
+                return self.types[fq]["consts"][nm], self.types[fq]
+            return None, None
+        for c in [ctx["fqn"]] + self.supers(ctx["fqn"]):
+            t = self.types.get(c)
+            if t and ref in t.get("consts", {}):
+                return t["consts"][ref], t
+        for si in ctx.get("static_imports", ()):
+            cls, _, nm = si.rpartition(".")
+            if (nm == ref or nm == "*") and cls in self.types and ref in self.types[cls].get("consts", {}):
+                return self.types[cls]["consts"][ref], self.types[cls]
+        if not hasattr(self, "_cby"):
+            self._cby = defaultdict(list)
+            for t in self.types.values():
+                if t.get("lang") != "ts":
+                    for k in t.get("consts", {}):
+                        self._cby[k].append(t)
+        own = self._cby.get(ref, [])
+        if len(own) == 1:
+            return own[0]["consts"][ref], own[0]
+        return None, None
+
+    def render_consts(self, text, ctx, depth=0):
+        """Fill {NAME} and {Type.NAME} holes in a built string with the constants' values, so a URL made of
+        Consts.BASE + Consts.USERS reads as the real path. Holes that are not constants stay as they are."""
+        if depth > 4 or "{" not in text or ctx is None or ctx.get("lang") == "ts":
+            return text
+
+        def sub(mm):
+            v, owner = self.const_ref(mm.group(1), ctx)
+            return self.render_consts(v, owner, depth + 1) if v is not None else mm.group(0)
+        return re.sub(r"\{([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\}", sub, text)
+
     def arg_text(self, a0, ctx):
         if a0 is None:
             return "?"
         if a0[0] == "str":
-            return a0[1]
+            return self.render_consts(a0[1], ctx)
         v = self.const_value(a0[1], ctx)
-        return v if v is not None else "{" + a0[1] + "}"
+        if v is None:
+            v, owner = self.const_ref(a0[1], ctx)
+            return self.render_consts(v, owner) if v is not None else "{" + a0[1] + "}"
+        return self.render_consts(v, ctx)
 
     def chain_names(self, r):
         out = []
@@ -612,7 +695,10 @@ class Graph(TSMixin):
                             tt, _ = self.typeof(r, t, m)
                         except Exception:
                             tt = None
-                        if not tt:  # receiver type unknown: it may be one of ours, so `gw callers` lists it; a typed library call is not
+                        # Lib.call() on a class name we don't index (FileUtil.del, StringUtils.isEmpty) is a library call too
+                        static_lib = r[0] == "name" and r[1][:1].isupper() and not r[1].isupper() and "." not in r[1] \
+                            and r[1] not in m["locals"] and not any(p[1] == r[1] for p in m["params"])
+                        if not tt and not static_lib:  # receiver type unknown: it may be one of ours, so `gw callers` lists it; a typed library call is not
                             self.unres.add((n["file"], line, name, argc))
                 if done and r[0] in ("none", "this") and self.refl:
                     for hm, hk in self.lookup(t["fqn"], name, argc):
@@ -695,7 +781,14 @@ class Graph(TSMixin):
             if b in spring.QUEUE_SENDERS and name in spring.QUEUE_SENDERS[b][1]:
                 kind = spring.QUEUE_SENDERS[b][0]
                 if kind == "event":
-                    dest = "event"
+                    ev = self.java_event_type(args[0] if args else None, t, m)
+                    if ev:  # publishEvent(new OrderPaid(..)): the @EventListener / ApplicationListener methods for that type run
+                        k = self.ext_node(f"queue:event:{ev}", "queue", f"EVENT {ev}", short=ev)
+                        self.add_edge(key, k, "queue", line, "exact", cond)
+                        for lk in self.java_listeners_for(ev, t):
+                            if lk != key:
+                                self.add_edge(key, lk, "async", line, "exact", cond)
+                        return True
                     k = self.ext_node(f"queue:event:{key}", "queue", "EVENT publish")
                 else:
                     dest = self.arg_text(a0, t)
@@ -799,6 +892,55 @@ class Graph(TSMixin):
                 return True
         return False
 
+    # ---------- Spring application events ----------
+    def java_event_type(self, a, t, m):
+        """The simple type name of a publishEvent argument: new X(..), X.builder()...build(), X.of(..), or a typed variable."""
+        if not a:
+            return None
+        if a[0] == "new":
+            return base_type(a[1]).split(".")[-1] or None
+        try:
+            tt, _ = self.typeof(a, t, m)
+        except Exception:
+            tt = None
+        if tt and base_type(tt) not in ("Object", "var"):
+            return base_type(tt).split(".")[-1]
+        if a[0] == "call":
+            _, base = self.chain_names(a)
+            if base and base[0] == "name" and base[1][:1].isupper():  # LoginLogEvent.builder().x(..).build()
+                return base[1].split(".")[-1]
+        return None
+
+    def java_listeners_for(self, ev, ctx):
+        """Listener method keys for an event type and its project supertypes."""
+        if not hasattr(self, "_jl"):
+            self._jl = defaultdict(list)
+            for fqn, t in self.types.items():
+                if t.get("lang") == "ts" or t["test"]:
+                    continue
+                for mm, k in self.methods.get(fqn, []):
+                    an = {a[0]: a[1] for a in mm["annots"]}
+                    a = an.get("EventListener") or an.get("TransactionalEventListener")
+                    if a is not None or "EventListener" in an or "TransactionalEventListener" in an:
+                        cls = (a or {}).get("classes") or (a or {}).get("value")
+                        evs = cls if isinstance(cls, list) else ([cls] if cls else [])
+                        evs = [str(x).replace(".class", "") for x in evs] or ([mm["params"][0][0]] if mm["params"] else [])
+                        for x in evs:
+                            self._jl[base_type(x).split(".")[-1]].append(k)
+                    elif mm["name"] == "onApplicationEvent":
+                        for imp in t["implements"]:
+                            g = re.match(r"(?:[\w.]+\.)?ApplicationListener\s*<\s*([\w.]+)", imp)
+                            if g:
+                                self._jl[g.group(1).split(".")[-1]].append(k)
+        names = [ev]
+        fq = self.resolve_type(ev, ctx)
+        if fq:
+            names += [s.split(".")[-1] for s in self.supers(fq)]
+        out = []
+        for n in names:
+            out += [k for k in self._jl.get(n, []) if k not in out]
+        return out
+
     def match_route(self, verb, url):
         url = url.split("?")[0].rstrip("/") or "/"
         best = None
@@ -856,7 +998,10 @@ class Graph(TSMixin):
         self.entry = {}
         callers = defaultdict(set)
         for (s, d, k), e in self.edges.items():
-            callers[d].add(s)
+            # an event or job handed to a listener doesn't make the listener a plain function, and neither does a test
+            # that calls a framework callback directly (TokenFilterTest -> TokenFilter.doFilter)
+            if k != "async" and self.nodes.get(s, {}).get("kind") != "test":
+                callers[d].add(s)
         for key, n in self.nodes.items():
             t, m = n["t"], n["m"]
             if m is None or n["kind"] != "fn" or t["test"]:
@@ -885,7 +1030,7 @@ class Graph(TSMixin):
                     and m["name"] not in ("toString", "equals", "hashCode", "compareTo", "clone", "finalize"):
                 if ext:
                     base = sorted(ext)[0]
-                    if base.endswith("Filter") or base in ("Filter", "HandlerInterceptor", "AsyncHandlerInterceptor"):
+                    if base.endswith(("Filter", "FilterBean")) or base in ("Filter", "HandlerInterceptor", "AsyncHandlerInterceptor"):
                         kind = "FILTER" if "Filter" in base else "INTERCEPTOR"
                         e = ("callback", f"{kind} {t['name']} (every request)")
                     else:
@@ -943,7 +1088,12 @@ class Graph(TSMixin):
                 for x in reach:
                     reach[x].discard(ek)
         # drop library code nobody in this service reaches
-        for k in [k for k, n in self.nodes.items() if n["lib"] and not reach[k]]:
+        drop = {k for k, n in self.nodes.items() if n["lib"] and not reach[k] and n["kind"] != "test"}
+        for k, n in self.nodes.items():  # a shared module's test stays when it calls code this service uses
+            if n["lib"] and n["kind"] == "test" and not any(e["dst"] not in drop and self.nodes[e["dst"]]["kind"] in ("fn", "entry")
+                                                           for e in out[k]):
+                drop.add(k)
+        for k in drop:
             del self.nodes[k]
         for k in [k for k, n in self.nodes.items() if n["kind"] == "ext" and not inn[k] and not reach[k] and n["file"] == ""]:
             del self.nodes[k]
@@ -1155,9 +1305,12 @@ class Graph(TSMixin):
         if db:
             verbs = defaultdict(list)
             for e in db:
-                nm = self.nodes[e["dst"]]["name"]
-                verbs[spring.db_verb(nm.split(".")[-1])].append(nm)
-            parts.append("; ".join(f"{v} db {', '.join(sorted(set(x))[:8])}" + (" …" if len(set(x)) > 8 else "") for v, x in verbs.items()))
+                d = self.nodes[e["dst"]]
+                if d.get("sub") == "cache":  # a Redis call rides on a db edge; say redis, not db
+                    verbs[(spring.db_verb(d.get("short") or d["name"].split()[-1]), "redis")].append(d.get("short") or d["name"])
+                else:
+                    verbs[(spring.db_verb(d["name"].split(".")[-1]), "db")].append(d["name"])
+            parts.append("; ".join(f"{v} {st} {', '.join(sorted(set(x))[:8])}" + (" …" if len(set(x)) > 8 else "") for (v, st), x in verbs.items()))
         for e in out[k]:
             if e["kind"] in ("http", "queue"):
                 parts.append("calls " + self.nodes[e["dst"]]["label"])

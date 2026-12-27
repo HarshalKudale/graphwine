@@ -1,0 +1,24 @@
+question	arm	run	tokens	tool_calls	correct	used_grep_to_fill_gw_gaps	note
+Q1	old	1	167658	12	yes	yes	login route not found; cross-module calls missing
+Q1	old	2	170369	15	yes	yes	same
+Q1	new	1	156920	5	yes	no	
+Q1	new	2	161581	6	yes	no	
+Q1	new	3	158460	4	yes	no	
+Q2	old	1	166435	7	yes	yes	gw missed POST /auth/login, DELETE /auth/logout, TokenFilter
+Q2	old	2	164583	6	yes	yes	same
+Q2	new	pre-fix	163733	10	no	no	missed TokenFilter (fixed after this run; not in averages)
+Q2	new	2	158095	6	yes	no	
+Q2	new	3	163479	10	yes	no	
+Q3	old	1	154773	5	yes	no	
+Q3	old	2	153231	4	yes	no	
+Q3	new	1	153552	4	yes	no	
+Q3	new	2	153331	4	yes	no	
+Q4	old	1	154177	5	yes	yes	gw impact said 0 tests; tests found by grep
+Q4	old	2	152609	4	yes	yes	same
+Q4	new	pre-fix	155445	6	yes	yes	run before the shared-module tests fix; not in averages
+Q4	new	2	154348	4	yes	no	
+Q4	new	3	151807	4	yes	no	
+Q5	old	1	152747	4	yes	no	
+Q5	old	2	154691	6	yes	no	
+Q5	new	1	152368	3	yes	no	
+Q5	new	2	152234	5	yes	no	

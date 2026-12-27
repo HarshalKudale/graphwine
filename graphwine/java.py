@@ -348,10 +348,14 @@ def extract(path, data):
             if m.type == "field_declaration" or m.type == "constant_declaration":
                 ft = _t(m.child_by_field_name("type"))
                 mw = _mod_words(_modifiers(m))
+                # @Value("${svc.base-url}") String baseUrl: a URL or topic built from it reads as ${svc.base-url}
+                val = next((a[1].get("value") for a in _annotations(_modifiers(m)) if a[0] == "Value"), None)
                 for d in m.named_children:
                     if d.type == "variable_declarator":
                         fn = _t(d.child_by_field_name("name"))
                         t["fields"][fn] = ft
+                        if isinstance(val, str) and val.startswith("${"):
+                            t["consts"][fn] = val
                         v = d.child_by_field_name("value")
                         if v is not None and ("final" in mw or m.type == "constant_declaration"):
                             sv = _str_value(v)

@@ -106,6 +106,16 @@ def is_repo_iface(t, ext_supers):
     return any(REPO_BASES.match(s) for s in ext_supers)
 
 
+def is_mapstruct(t):
+    """A MapStruct @Mapper converts objects in memory; it is not a MyBatis mapper and touches no table."""
+    if t.get("lang") == "ts":
+        return False
+    if any(i.startswith("org.mapstruct") for i in t.get("imports", ())):
+        return True
+    m = next((a for a in t["annots"] if a[0] == "Mapper"), None)
+    return bool(m and set(m[1] or {}) & {"componentModel", "uses", "unmappedTargetPolicy", "config", "imports", "injectionStrategy"})
+
+
 def db_verb(name):
     name = name.lstrip("$")
     if re.search(r"And(Update|Delete|Remove|Replace)$", name) or re.match(r"^(destroy|bulk|increment|decrement|truncate|restore|"

@@ -24,9 +24,11 @@ def instructions(dirs, top):
     if rel == ["."]:
         where = "Run gw from the repo root."
     elif len(rel) == 1:
-        where = f"Run gw from `{rel[0]}` or pass `-C {q[0]}`."
+        where = f"Run gw from the repo root (the index is in `{rel[0]}`)."
     else:
-        where = "Indexed services (run gw inside one, or pass `-C DIR`): " + ", ".join(f"`{r}`" for r in q) + "."
+        where = ("Indexed services: " + ", ".join(f"`{r}`" for r in q) + ". Run gw from the repo root: a function is looked up in "
+                 "every service and answered from the ones that have it, lists come back per service; `-C DIR` asks one.")
+    where += " File paths in its answers are relative to where you run it, ready to open."
     return f"""{START}
 ## Code index (graphwine)
 
@@ -384,7 +386,7 @@ def setup(dirs, args):
                        "The index still refreshes itself on every gw call.")
         else:
             out.append("git hooks: " + (", ".join(done) + " installed" if done else "already in place"))
-    out.append("done. Try: gw " + ("" if len(dirs) == 1 and dirs[0] == top else f"-C {shell_path(os.path.relpath(dirs[0], top))} ") + "apis")
+    out.append("done. Try: gw apis")
     return "\n".join(out)
 
 
@@ -442,7 +444,7 @@ graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, T
    - writes a gw instruction block into CLAUDE.md (and AGENTS.md if the repo has one), between graphwine markers,
    - adds the Claude Code hint hooks to `.claude/settings.local.json` (the user's own file, kept out of git),
    - adds post-checkout, post-merge and post-rewrite git hooks that rebuild the index in the background.
-4. Check it works: run `gw stats` and `gw apis` (or `gw entries`) in each service, or with `-C <service>`, and show the user the stats line and one or two entry points.
+4. Check it works: run `gw stats` and `gw apis` (or `gw entries`) from the repo root (with several services each answers under its own name), and show the user the stats line and one or two entry points.
 5. Tell the user in a few lines what changed. CLAUDE.md is a shared file: committing the block is their call (on a team or work repo they may want to keep it uncommitted). The index and `.claude/settings.local.json` stay out of git.
 
 To remove everything except the index folders: `gw setup --remove`. To rebuild an index from scratch: `gw index <service> --force`.

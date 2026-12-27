@@ -5,7 +5,7 @@ graphwine walks every call chain from every entry point (HTTP routes, listeners,
 It sits next to grep, not in place of it. Agents keep using their own grep or rg for text; graphwine answers the graph questions grep needs several hops for: who calls this, what an endpoint reaches, what a change affects, which entry points lead to a line. Answers are a few hundred tokens with file and line.
 
 Status: demo. Languages:
-- Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS).
+- Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS, application events; composed annotations such as a custom `@AnonymousPostMapping`).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
 
 ## Install and set up a repo
@@ -65,7 +65,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
 
     gw find NAME              functions, classes, routes and externals by name (exact, then prefix; not file contents)
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
-    gw src FN                 just that function's source
+    gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
     gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls
@@ -86,6 +86,12 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw hook                   just the Claude Code hint hooks (gw setup adds them)
     gw instructions           print the agent instruction block (for other agents)
 
+Run gw from the repo root. File paths in its answers are relative to the folder you run it in, so they open as printed.
+In a repo with several services (a Maven multi-module repo with several apps, an Nx workspace), gw run at the root asks every index:
+a function only one service has is answered from that service, a list (apis, ext, find, entries) comes back per service under its name,
+and code in a shared module answers once for all the services that use it. `-C DIR` asks one service.
+A name that matches several overloads of one method (`RedisService.del`) answers for all of them.
+
 Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface dispatch, `↻` a call to itself (recursion). Add `--json` for machine output.
 
 ## Benchmark
@@ -93,8 +99,12 @@ Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface disp
 See `bench/README.md`. On macrozheng/mall, 13 questions with repeat runs, every tool answered correctly.
 graphwine used about half the tokens and half the tool calls of Graphify and of grep, and was best or level on every question.
 
+See `bench/agent/README.md` for a check from an agent's side on eladmin, a repo graphwine had not seen: five questions, old and new graphwine, fresh agents.
+The fixes made there (paths, several services, composed route annotations, Spring events, filters, shared-module tests) cut tool calls by about 30% and let every answer come from gw without grep to fill gaps.
+
 See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
 Known gaps: Python is not supported yet; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
-the unresolved-calls list under `gw callers` is noisy for common method names such as get; RedisTemplate setup calls are counted as Redis operations.
+the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
+In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.
