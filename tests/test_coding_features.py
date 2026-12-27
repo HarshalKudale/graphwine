@@ -181,7 +181,7 @@ class CodingFeatures(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         root = cls.root = cls.tmp.name
         os.makedirs(os.path.join(root, ".git"))
-        write(root, "", {"pom.xml": POM.format("shop"), "orders/pom.xml": POM.format("orders"), "model/pom.xml": POM.format("model"),
+        write(root, "", {"pom.xml": POM.format("shop").replace("</project>", "<properties><skipTests>true</skipTests></properties></project>"), "orders/pom.xml": POM.format("orders"), "model/pom.xml": POM.format("model"),
                          "stock/pom.xml": POM.format("stock")})
         write(root, os.path.join("model", J), MODEL)
         write(root, os.path.join("orders", J), ORDERS)
@@ -268,7 +268,7 @@ class CodingFeatures(unittest.TestCase):
     # ---- tests and how to run them ----
     def test_tests_print_a_run_command(self):
         out = run(self.root, "-C", "orders", "tests", "OrderServiceImpl.update")
-        self.assertIn("run: mvn -q -pl orders -am test -Dtest='OrderServiceImplTest#updatesNote+verifiesMock' -Dsurefire.failIfNoSpecifiedTests=false", out)
+        self.assertIn("run: mvn -q -pl orders -am test -DskipTests=false -Dtest='OrderServiceImplTest#updatesNote+verifiesMock' -Dsurefire.failIfNoSpecifiedTests=false", out)
 
     # ---- config ----
     def test_config_keys_values_and_readers(self):

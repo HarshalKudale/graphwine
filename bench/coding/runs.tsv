@@ -1,2 +1,11 @@
 question	arm	run	tokens	tool_calls	duration_s	correct	note
 Q2	new	1	142341	10	47	yes	full path incl. statistics-service; also gateway/auth extras
+Q2	old	1	137606	9	43	yes	full path; noted gw labels the Feign call ANY
+Q1	new	1	141004	10	42	yes	entity, DeptDto, update :381-384, SQL; mapper no change
+Q1	old	1	152748	9	40	yes	same answer
+Q3	new	pre-fix	149986	12	61	partial	missed 6 Mockito verify lines in gw output, found them by grep; fixed after this run, not averaged
+Q3	old	1	150944	9	45	yes	4 main + 7 test lines
+Q4	new	1	137285	6	26	yes	4 rate-limit keys + single-login with values and readers
+Q4	old	1	154877	11	47	yes	same, plus DB sys_config keys
+Q5	new	1	125882	3	12	yes	6 tests + command from gw
+Q5	old	1	128737	5	20	yes	6 tests; command worked out from pom (added -DskipTests=false)

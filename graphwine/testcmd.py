@@ -52,7 +52,19 @@ def java_cmds(tests, stop):
             top = _top_pom(d)
             mvn = "./mvnw" if os.path.exists(os.path.join(top, "mvnw")) else "mvn"
             pl = "" if top == d else f" -pl {os.path.relpath(d, top).replace(os.sep, '/')} -am"
-            out.append(_cd(top, f"{mvn} -q{pl} test -Dtest='{sel}' -Dsurefire.failIfNoSpecifiedTests=false"))
+            on = ""
+            poms = ""
+            for x in {top, d}:
+                try:
+                    with open(os.path.join(x, "pom.xml"), encoding="utf-8", errors="replace") as fh:
+                        poms += fh.read()
+                except OSError:
+                    pass
+            if re.search(r"<skipTests>\s*true\s*</skipTests>", poms):   # tests off by default: turn them on for this run
+                on += " -DskipTests=false"
+            if re.search(r"<maven\.test\.skip>\s*true\s*</maven\.test\.skip>", poms):
+                on += " -Dmaven.test.skip=false"
+            out.append(_cd(top, f"{mvn} -q{pl} test{on} -Dtest='{sel}' -Dsurefire.failIfNoSpecifiedTests=false"))
         else:
             top = d
             p = os.path.dirname(d)
