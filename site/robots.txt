@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://harshalkudale.github.io/graphwine/sitemap.xml

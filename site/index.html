@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en" class="nojs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>graphwine: call graphs for coding agents</title>
+<meta name="description" content="graphwine maps a backend service from its entry points into one call graph, so coding agents find callers, impact, call sites, stack-trace frames, config keys and cross-service calls in one command instead of a grep chain. Java and Spring Boot, TypeScript and JavaScript.">
+<link rel="canonical" href="https://harshalkudale.github.io/graphwine/">
+<meta name="theme-color" content="#04140d">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="graphwine">
+<meta property="og:title" content="graphwine: call graphs for coding agents">
+<meta property="og:description" content="Who calls this, what an endpoint reaches, what a change affects. One gw command, a few hundred tokens, with file and line.">
+<meta property="og:url" content="https://harshalkudale.github.io/graphwine/">
+<meta property="og:image" content="https://harshalkudale.github.io/graphwine/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="graphwine: the call graph of a Spring Boot login endpoint, and the gw impact command">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"graphwine","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Windows","description":"Maps a backend service from its entry points into one call graph for coding agents and people. Java and Spring Boot, TypeScript and JavaScript.","url":"https://harshalkudale.github.io/graphwine/","codeRepository":"https://github.com/HarshalKudale/graphwine","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="graphwine home"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#logo"/></svg>graphwine</a>
+    <nav class="nav" aria-label="Main">
+      <a class="opt" href="#examples">Examples</a>
+      <a class="opt" href="#map">Map</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a class="opt" href="#start">Install</a>
+      <a href="docs.html">Docs</a>
+      <a class="gh" href="https://github.com/HarshalKudale/graphwine">GitHub</a>
+    </nav>
+  </div>
+</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#04140d"/><path d="M9 16c5 0 5-8 10-8M9 16c5 0 5 8 10 8M19 8h4M19 24h4" stroke="#5f7a6e" stroke-width="2" fill="none" stroke-linecap="round"/><rect x="4" y="13" width="8" height="6" rx="1.5" fill="#00a86b"/><rect x="17" y="5" width="8" height="6" rx="1.5" fill="#0d2a1f" stroke="#2fd08f" stroke-width="1.5"/><rect x="17" y="21" width="8" height="6" rx="1.5" fill="#ff5c93"/></symbol></svg>
+
+<main id="main">
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <h1>Call graphs for <em>coding agents</em>.</h1>
+      <p class="lead">graphwine walks every call chain from every entry point of a service (HTTP routes, listeners, jobs, beans, <code>main</code>) and merges them into one graph. Then it answers the questions grep needs several hops for: <strong>who calls this, what an endpoint reaches, what a change affects</strong>. Each answer is a few hundred tokens, with file and line.</p>
+      <div class="install">
+        <code id="pip">python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"</code>
+        <button class="btn copy" type="button" data-copy="pip" aria-label="Copy install command">Copy</button>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="#start">Set up a repo</a>
+        <a class="btn" href="demo/mall-admin.html">Open a live map</a>
+      </div>
+      <p class="small">Python 3.9+ and git. Java and Spring Boot, TypeScript and JavaScript. Runs on your machine; the index lives in <code>.graphwine/</code> next to each service.</p>
+    </div>
+    <div class="term wrapped" role="group" aria-label="Example: gw impact">
+      <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div>
+      <pre tabindex="0"><span class="ln"><span class="t-mut">$</span> <span class="t-cmd">gw impact UmsAdminCacheService.delAdmin</span></span><span class="ln"><span class="t-svc"><span class="t-svc">[mall-admin]</span></span></span><span class="ln">impact of UmsAdminCacheService.delAdmin x7at: 13 fns above it, 5 entry points, 0 tests</span><span class="ln">called at: UmsAdminServiceImpl.update :186, UmsAdminServiceImpl.delete :193, UmsAdminServiceImpl.updatePassword :260, UmsAdminServiceImpl.logout :284</span><span class="ln">entry points:</span><span class="ln">  <span class="t-ep">POST /admin/delete/{id}</span>        UmsAdminController.delete 3tqs</span><span class="ln">  <span class="t-ep">POST /admin/logout</span>             UmsAdminController.logout k5v3</span><span class="ln">  <span class="t-ep">POST /admin/update/{id}</span>        UmsAdminController.update vg2p</span><span class="ln">  <span class="t-ep">POST /admin/updatePassword</span>     UmsAdminController.updatePassword 9t3m</span><span class="ln">  <span class="t-ep">POST /admin/updateStatus/{id}</span>  UmsAdminController.updateStatus 6bqs</span><span class="ln">via: UmsAdminService.delete, UmsAdminService.logout, UmsAdminService.update, UmsAdminService.updatePassword, UmsAdminServiceImpl.delete, UmsAdminServiceImpl.logout, UmsAdminServiceImpl.update, UmsAdminServiceImpl.updatePassword</span></pre>
+    </div>
+  </div>
+</div>
+
+<section id="examples">
+  <div class="wrap">
+    <p class="kicker">Examples</p>
+    <h2>One command where an agent would chain greps</h2>
+    <p class="intro">graphwine sits next to grep, not in place of it. Agents keep their own grep or rg for text; gw answers the graph questions. Every output below is real, from <a href="https://github.com/macrozheng/mall">macrozheng/mall</a> and <a href="https://github.com/spring-petclinic/spring-petclinic-microservices">spring-petclinic-microservices</a>, run from the repo root.</p>
+    <div class="tabs" role="tablist" aria-label="Examples">
+      <button role="tab" id="t-trace" aria-controls="p-trace" aria-selected="true">Follow a request</button>
+      <button role="tab" id="t-callers" aria-controls="p-callers" aria-selected="false">Who calls this</button>
+      <button role="tab" id="t-impact" aria-controls="p-impact" aria-selected="false">What a change touches</button>
+      <button role="tab" id="t-sites" aria-controls="p-sites" aria-selected="false">Change a signature</button>
+      <button role="tab" id="t-at" aria-controls="p-at" aria-selected="false">Place grep hits</button>
+      <button role="tab" id="t-stack" aria-controls="p-stack" aria-selected="false">Read a stack trace</button>
+      <button role="tab" id="t-field" aria-controls="p-field" aria-selected="false">Change a field</button>
+      <button role="tab" id="t-config" aria-controls="p-config" aria-selected="false">Config keys</button>
+      <button role="tab" id="t-touches" aria-controls="p-touches" aria-selected="false">Who writes Redis</button>
+    </div>
+
+    <div class="panel" role="tabpanel" id="p-trace" aria-labelledby="t-trace">
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>spring-petclinic-microservices</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw trace ApiGatewayController.getOwnerDetails</span>
+<span class="t-svc"><span class="t-svc">[spring-petclinic-api-gateway]</span></span>
+ApiGatewayController.getOwnerDetails sjhw <span class="t-ep">&lt;GET /api/gateway/owners/{ownerId}&gt;</span>  ApiGatewayController.java:54
+  CustomersServiceClient.getOwner 3w8r :56
+    <span class="t-ext">HTTP GET http://customers-service/owners/{ownerId}</span> p9e3 <span class="t-ext">[http]</span> :36
+    ApiGatewayApplication.loadBalancedWebClientBuilder dm4f :36
+  VisitsServiceClient.getVisitsForPets nng6 (if) :58
+    <span class="t-ext">HTTP GET http://visits-service/pets/visits?petId={petId}</span> tpgg <span class="t-ext">[http]</span> :43
+    ApiGatewayApplication.loadBalancedWebClientBuilder dm4f ↺
+    VisitsServiceClient.joinIds n79u :45
+  OwnerDetails.getPetIds suwx? (if) :58
+  ApiGatewayController.emptyVisitsForPets m22j (if) :61
+  ApiGatewayController.addVisitsToOwner d6kk (if) :63
+reaches beans: ApiGatewayApplication.loadBalancedWebClientBuilder; http: GET http://customers-service/owners/{ownerId}, GET http://visits-service/pets/visits?petId={petId}
+over HTTP into other services in this repo:
+  GET http://customers-service/owners/{ownerId} (by CustomersServiceClient.getOwner) → <span class="t-svc">[spring-petclinic-customers-service]</span> GET /owners/{ownerId}  OwnerResource.findOwner muer  spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java:67
+    OwnerRepository.findById 6vjw <span class="t-ext">[db]</span> :69
+    <span class="t-svc">[spring-petclinic-customers-service]</span> reaches db: OwnerRepository.findById
+  GET http://visits-service/pets/visits?petId={petId} (by VisitsServiceClient.getVisitsForPets) → <span class="t-svc">[spring-petclinic-visits-service]</span> GET /pets/visits  VisitResource.read 8gcn  spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java:72
+    VisitRepository.findByPetIdIn xjee <span class="t-ext">[db]</span> :74
+    <span class="t-svc">[spring-petclinic-visits-service]</span> reaches db: VisitRepository.findByPetIdIn</pre></div>
+      <div class="note"><h3>Follow a request across services</h3><p class="ask">What does the gateway's owner endpoint do, all the way to the database?</p><p><code>gw trace</code> walks down to database, HTTP, queue and cache calls. An HTTP call is matched to the route in a sibling service by the host it names and the path, and the trace goes on into that handler.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-callers" aria-labelledby="t-callers" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw callers UmsAdminServiceImpl.getAdminByUsername</span>
+<span class="t-svc"><span class="t-svc">[mall-admin]</span></span>
+callers of UmsAdminServiceImpl.getAdminByUsername zs66
+  via interface UmsAdminService.getAdminByUsername 9r9g
+  UmsAdminController.getAdminInfo rs5j <span class="t-ep">&lt;GET /admin/info&gt;</span> :94
+  UmsAdminServiceImpl.insertLoginLog 4d73 :126
+  UmsAdminServiceImpl.loadUserByUsername qm53 :267</pre></div>
+      <div class="note"><h3>Callers, through interfaces</h3><p class="ask">Who calls this method, and which endpoints reach it?</p><p>Calls through an interface are resolved to the implementation. Each caller shows its line, and entry points show their route. <code>-d 3</code> goes further up.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-impact" aria-labelledby="t-impact" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>spring-petclinic-microservices</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw impact OwnerResource.findOwner</span>
+<span class="t-svc"><span class="t-svc">[spring-petclinic-customers-service]</span></span>
+impact of OwnerResource.findOwner muer <span class="t-ep">&lt;GET /owners/{ownerId}&gt;</span>: 0 fns above it, 1 entry points, 1 tests
+entry points:
+  <span class="t-ep">GET /owners/{ownerId}</span>  OwnerResource.findOwner muer
+tests: CustomerTransactionsTest.commitsChangesAndSerializesPetsAndTypesWithoutOpenInView
+<span class="t-hi">  run: ./mvnw -q -pl spring-petclinic-customers-service -am test -Dtest='CustomerTransactionsTest#commitsChangesAndSerializesPetsAndTypesWithoutOpenInView' -Dsurefire.failIfNoSpecifiedTests=false</span>
+called over HTTP from other services (1):
+  <span class="t-svc">[spring-petclinic-api-gateway]</span> CustomersServiceClient.getOwner 3w8r  spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/application/CustomersServiceClient.java:36  GET http://customers-service/owners/{ownerId}  <span class="t-ep">&lt;GET /api/gateway/owners/{ownerId}&gt;</span></pre></div>
+      <div class="note"><h3>Impact, tests and the command to run them</h3><p class="ask">If I change this handler, what else is affected?</p><p>Entry points and paths above it, the tests that reach it with the exact Maven, Gradle, Nx, Jest or Vitest command, and other services that call it over HTTP.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-sites" aria-labelledby="t-sites" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>spring-petclinic-microservices</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw sites OwnerRepository.findById</span>
+<span class="t-svc"><span class="t-svc">[spring-petclinic-customers-service]</span></span>
+edit sites for OwnerRepository.findById
+declarations (1):
+    OwnerRepository.findById  DB OwnerRepository.findById
+call sites (3 in 3 files):
+  spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/application/RegisterPet.java:28  RegisterPet.execute  Owner owner = owners.findById(ownerId)  <span class="t-ep">&lt;POST /owners/{ownerId}/pets&gt;</span>
+  spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/application/UpdateOwner.java:26  UpdateOwner.execute  Owner owner = owners.findById(ownerId)  <span class="t-ep">&lt;PUT /owners/{ownerId}&gt;</span>
+  spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java:69  OwnerResource.findOwner  return ownerRepository.findById(ownerId);  <span class="t-ep">&lt;GET /owners/{ownerId}&gt;</span>
+  in tests (2 in 1 file):
+    spring-petclinic-customers-service/src/test/java/org/springframework/samples/petclinic/customers/web/PetResourceTest.java:140  given(ownerRepository.findById(2)).willReturn(Optional.of(existingPet.getOwner()));
+    spring-petclinic-customers-service/src/test/java/org/springframework/samples/petclinic/customers/web/PetResourceTest.java:177  given(ownerRepository.findById(2)).willReturn(Optional.of(owner));</pre></div>
+      <div class="note"><h3>Every place to edit</h3><p class="ask">I'm changing this method's signature. Where do I edit?</p><p><code>gw sites</code> lists the interface, implementations and every call site with its code and route, then the call sites in tests, so no file has to be opened just to find the line.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-at" aria-labelledby="t-at" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>spring-petclinic-microservices</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">grep -rn 'ResourceNotFoundException(' --include=*.java . | gw at</span>
+<span class="t-svc"><span class="t-svc">[spring-petclinic-customers-service]</span></span>
+7 places
+  RegisterPet.execute sgye  RegisterPet.java:26  &lt;- <span class="t-ep">POST /owners/{ownerId}/pets</span>
+      :29  .orElseThrow(() -&gt; new ResourceNotFoundException("Owner", ownerId));
+      :31  .orElseThrow(() -&gt; new ResourceNotFoundException("Pet type", request.typeId()));
+      ← called by processCreationForm :65
+  ResourceNotFoundException.&lt;init&gt; h487  ResourceNotFoundException.java:9  &lt;- <span class="t-ep">GET /owners/*/pets/{petId}, POST /owners/{ownerId}/pets, PUT /owners/*/pets/{petId}, PUT /owners/{ownerId}</span>
+      :9  public ResourceNotFoundException(String resource, int id) {
+      ← called by execute :25, execute :27, execute :27, execute :29, execute :31 +1
+  UpdateOwner.execute pp2u  UpdateOwner.java:24  &lt;- <span class="t-ep">PUT /owners/{ownerId}</span>
+      :27  .orElseThrow(() -&gt; new ResourceNotFoundException("Owner", ownerId));
+      ← called by updateOwner :86
+  UpdatePet.execute p2hj  UpdatePet.java:22  &lt;- <span class="t-ep">PUT /owners/*/pets/{petId}</span>
+      :25  .orElseThrow(() -&gt; new ResourceNotFoundException("Pet", petId));
+      :27  .orElseThrow(() -&gt; new ResourceNotFoundException("Pet type", request.typeId()));
+      ← called by processUpdateForm :72
+  PetResource.findPet ksm2 <span class="t-ep">&lt;GET /owners/*/pets/{petId}&gt;</span>  PetResource.java:75
+      :78  .orElseThrow(() -&gt; new ResourceNotFoundException("Pet", petId));
+reached from 4 entry points (4 HTTP)</pre></div>
+      <div class="note"><h3>grep finds text, gw places it</h3><p class="ask">Where is this thrown, and which endpoints can hit it?</p><p>Pipe grep or rg output into <code>gw at</code>: each hit gets its function, its callers and the entry points that reach it. graphwine has no text search of its own.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-stack" aria-labelledby="t-stack" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw -C mall-admin stack "$(cat trace.txt)"</span>
+org.springframework.security.core.userdetails.UsernameNotFoundException: 用户名或密码错误
+    UmsAdminServiceImpl.loadUserByUsername  UmsAdminServiceImpl.java:272
+        | UmsAdmin admin = getAdminByUsername(username);
+        | if (admin != null) {
+        | List&lt;UmsResource&gt; resourceList = getResourceList(admin.getId());
+        | return new AdminUserDetails(admin,resourceList);
+        | }
+<span class="t-hi">        &gt; throw new UsernameNotFoundException("用户名或密码错误");</span>
+        getAdminByUsername :267 = UmsAdmin getAdminByUsername(String username); reads db UmsAdminMapper.selectByExample
+        getResourceList :269 = List&lt;UmsResource&gt; getResourceList(Long adminId); reads db UmsAdminRoleRelationDao.getResourceList
+    UmsAdminServiceImpl.login  UmsAdminServiceImpl.java  :103 UserDetails userDetails = loadUserByUsername(username);  (trace :102, source :103)
+    ... 3 library frames
+    UmsAdminController.login  UmsAdminController.java  :61 String token = adminService.login(umsAdminLoginParam.getUsername(), umsAdminLoginParam.getPassword());  (trace :60, source :61)
+    ... 2 library frames
+on the way out (UsernameNotFoundException may be one of these): 
+    UmsAdminServiceImpl.login catches AuthenticationException at :115: LOGGER.warn("登录异常:{}", e.getMessage()); } return token;
+after the call, login does: if (token == null) { return CommonResult.validateFailed("用户名或密码错误"); }
+entry points that reach the outermost project frame: POST /admin/login</pre></div>
+      <div class="note"><h3>A pasted trace, mapped to code</h3><p class="ask">Where does this production error come from?</p><p>The code around the throw, what each called function does, which outer frames catch it, what runs after, and the entry points. Trace lines that drifted from the source are corrected. (mall's messages are in Chinese.)</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-field" aria-labelledby="t-field" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw -C mall-admin field UmsAdmin.status</span>
+UmsAdmin.status  Integer  mall-mbg/src/main/java/com/macro/mall/model/UmsAdmin.java:33
+writes 2:
+  mall-admin/src/main/java/com/macro/mall/controller/UmsAdminController.java:178  UmsAdminController.updateStatus  umsAdmin.setStatus(status);  <span class="t-ep">&lt;POST /admin/updateStatus/{id}&gt;</span>
+  mall-admin/src/main/java/com/macro/mall/service/impl/UmsAdminServiceImpl.java:83  UmsAdminServiceImpl.register  umsAdmin.setStatus(1);  <span class="t-ep">&lt;POST /admin/register&gt;</span>
+reads 1:
+  mall-admin/src/main/java/com/macro/mall/bo/AdminUserDetails.java:63  AdminUserDetails.isEnabled  return umsAdmin.getStatus().equals(1);  <span class="t-ep">&lt;POST /admin/login, FILTER JwtAuthenticationTokenFilter (every request)&gt;</span>
+converted by: UmsAdminMapper (copies fields by name)
+not tracked here: the name in strings, SQL and config. For those: grep -rnw -e status .</pre></div>
+      <div class="note"><h3>Reads and writes of a field</h3><p class="ask">Who sets an admin's status, and who reads it?</p><p>Through getters, setters, record accessors and builders, with the code and the endpoint for each. <code>gw type</code> shows the class itself: fields, table, mappers and the APIs that take or return it. Java only for now.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-config" aria-labelledby="t-config" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw config redis.key.admin</span>
+<span class="t-svc"><span class="t-svc">[mall-admin]</span></span>
+1 config keys read by code matching 'redis.key.admin' (config files in mall-admin/src/main/resources)
+  redis.key.admin  application.yml:28 = ums:admin
+      ← UmsAdminCacheServiceImpl.REDIS_KEY_ADMIN  read by UmsAdminCacheServiceImpl.delAdmin, UmsAdminCacheServiceImpl.getAdmin, UmsAdminCacheServiceImpl.setAdmin  <span class="t-ep">&lt;FILTER JwtAuthenticationTokenFilter (every request), GET /admin/info, POST /admin/delete/{id}, POST /admin/login +4&gt;</span></pre></div>
+      <div class="note"><h3>Spring config, linked to code</h3><p class="ask">Which code reads this key, and what is it set to?</p><p>The value in each profile file, the fields and functions that read it, and the endpoints those reach. Java only for now.</p></div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-touches" aria-labelledby="t-touches" hidden>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw -C mall-admin touches redis --writes</span>
+13 entry points write to redis (10 operations)
+  <span class="t-ep">GET /admin/info</span>                                      UmsAdminController.getAdminInfo rs5j  <span class="t-ext">-&gt; REDIS set</span>
+  <span class="t-ep">POST /admin/delete/{id}</span>                              UmsAdminController.delete 3tqs  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /admin/login</span>                                    UmsAdminController.login 3ngk  <span class="t-ext">-&gt; REDIS set</span>
+  <span class="t-ep">POST /admin/logout</span>                                   UmsAdminController.logout k5v3  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /admin/role/update</span>                              UmsAdminController.updateRole bb5h  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /admin/update/{id}</span>                              UmsAdminController.update vg2p  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /admin/updatePassword</span>                           UmsAdminController.updatePassword 9t3m  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /admin/updateStatus/{id}</span>                        UmsAdminController.updateStatus 6bqs  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /resource/delete/{id}</span>                           UmsResourceController.delete fukp  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /resource/update/{id}</span>                           UmsResourceController.update 7geb  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /role/allocResource</span>                             UmsRoleController.allocResource 8d4x  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">POST /role/delete</span>                                    UmsRoleController.delete u56q  <span class="t-ext">-&gt; REDIS delete</span>
+  <span class="t-ep">FILTER JwtAuthenticationTokenFilter (every request)</span>  JwtAuthenticationTokenFilter.doFilterInternal aw89  <span class="t-ext">-&gt; REDIS set</span>
+8 more operations are not reached from any entry point</pre></div>
+      <div class="note"><h3>Entry points that reach a store</h3><p class="ask">Which endpoints and filters write to Redis?</p><p>Works for <code>db</code>, <code>redis</code>, <code>http</code> or a table or mapper name, with <code>--writes</code> or <code>--reads</code>. Filters and scheduled jobs count as entry points.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <p class="kicker">How it works</p>
+    <h2>Built from the entry points in</h2>
+    <p class="intro">A file-by-file call graph tells you what calls what. graphwine starts where requests start, so every answer can say which endpoint, listener or job leads to a line.</p>
+    <div class="grid3">
+      <div class="card"><span class="n">1 · find</span><h3>Services and entry points</h3><p>Spring Boot app modules and Node servers, each with the shared modules it depends on. Routes, listeners, scheduled jobs, filters, startup hooks and <code>main</code>, including composed annotations such as a custom <code>@AnonymousPostMapping</code>.</p></div>
+      <div class="card"><span class="n">2 · link</span><h3>Calls, typed</h3><p>Calls are resolved through fields, injected beans and interfaces to their implementations. Database, cache, HTTP and queue calls become external nodes, and HTTP calls are matched to routes in sibling services.</p></div>
+      <div class="card"><span class="n">3 · stay current</span><h3>Only changed files</h3><p>Every gw command checks file sizes and times and re-parses only what changed: about 0.1 s when nothing changed, under a second for a few files on a 1,000-file service. Git hooks do big refreshes in the background after a pull or a branch switch.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="map">
+  <div class="wrap split">
+    <figure class="shot" style="margin:0">
+      <img src="assets/map-trace.webp" width="1440" height="900" alt="The graphwine map in Trace view: POST /admin/login on the left, branching right through UmsAdminServiceImpl.login to loadUserByUsername, generateToken, insertLoginLog and the cache and database calls they make, with a side panel describing the map." loading="lazy">
+      <figcaption>Trace view of <code>POST /admin/login</code> in mall-admin, from <code>gw serve</code>.</figcaption>
+    </figure>
+    <div>
+      <p class="kicker">The map</p>
+      <h2>The same graph, for people</h2>
+      <p class="intro" style="margin-bottom:18px"><code>gw serve</code> opens a 2D map at <code>127.0.0.1:7878</code>: entry points on the left, and the database, cache, HTTP and queue calls they reach on the right. Nodes never move; views only hide and show.</p>
+      <ul class="list">
+        <li><strong>Map</strong>: every function, filtered by entry point type.</li>
+        <li><strong>Trace</strong>: everything one entry point reaches.</li>
+        <li><strong>Path</strong>: every way between two functions.</li>
+        <li><strong>Impact</strong>: everything above a change.</li>
+        <li><strong>Class</strong>: one class and the calls inside it.</li>
+      </ul>
+      <p>A bar under the map shows the gw command that asks the same question for an agent. <code>gw export</code> writes the map as one static HTML file. Try two:</p>
+      <div class="actions">
+        <a class="btn primary" href="demo/mall-admin.html">mall-admin map</a>
+        <a class="btn" href="demo/petclinic.html">petclinic map</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="benchmarks">
+  <div class="wrap">
+    <p class="kicker">Benchmarks</p>
+    <h2>Fewer tokens and tool calls, same answers</h2>
+    <p class="intro">Each run is a fresh agent with only a shell, its own copy of the code and one tool's instructions. Every answer was checked by hand against the code. Tokens are what the work added to the agent's context.</p>
+    <div class="bench">
+      <div class="card">
+        <h3>Java lookups</h3>
+        <p class="sub">macrozheng/mall, mall-admin (412 files), 13 questions, 2 to 4 runs each</p>
+        <span class="metric">Tokens added, total</span>
+        <div class="bars">
+          <div class="bar gw"><span class="lbl">graphwine</span><span class="val">65,930 · 24 calls</span><span class="track"><span class="fill" style="width:45.2%"></span></span></div>
+          <div class="bar"><span class="lbl">Graphify</span><span class="val">135,397 · 58 calls</span><span class="track"><span class="fill" style="width:92.9%"></span></span></div>
+          <div class="bar"><span class="lbl">grep</span><span class="val">145,796 · 49 calls</span><span class="track"><span class="fill" style="width:100%"></span></span></div>
+        </div>
+        <p class="foot">All three answered every question correctly; graphwine was best or level on each one. <a href="https://github.com/HarshalKudale/graphwine/blob/main/bench/README.md">Method and raw runs</a></p>
+      </div>
+      <div class="card">
+        <h3>TypeScript lookups</h3>
+        <p class="sub">ghostfolio API, NestJS (696 files), 14 questions, 2 runs each</p>
+        <span class="metric">Tokens added, total</span>
+        <div class="bars">
+          <div class="bar gw"><span class="lbl">graphwine</span><span class="val">140.9K · 60 calls</span><span class="track"><span class="fill" style="width:52.5%"></span></span></div>
+          <div class="bar"><span class="lbl">Graphify</span><span class="val">213.6K · 95 calls</span><span class="track"><span class="fill" style="width:79.6%"></span></span></div>
+          <div class="bar"><span class="lbl">grep</span><span class="val">268.4K · 122 calls</span><span class="track"><span class="fill" style="width:100%"></span></span></div>
+        </div>
+        <p class="foot">Every graphwine answer correct, and the fewest tokens, calls and time on every question. <a href="https://github.com/HarshalKudale/graphwine/blob/main/bench/ts/README.md">Method and raw runs</a></p>
+      </div>
+      <div class="card">
+        <h3>Coding work</h3>
+        <p class="sub">eladmin and piggymetrics, 5 tasks (add a field, a request across services, a signature change, config keys, tests to run), 2 runs each</p>
+        <span class="metric">Work tokens for all 5 tasks, without starting context</span>
+        <div class="bars">
+          <div class="bar gw"><span class="lbl">current</span><span class="val">about 83K</span><span class="track"><span class="fill" style="width:77.6%"></span></span></div>
+          <div class="bar"><span class="lbl">previous</span><span class="val">about 107K</span><span class="track"><span class="fill" style="width:100%"></span></span></div>
+        </div>
+        <p class="foot">About a fifth less work. Config keys took 6.5 tool calls against 11, running tests 3.5 against 5. <a href="https://github.com/HarshalKudale/graphwine/blob/main/bench/coding/README.md">Method and raw runs</a></p>
+      </div>
+    </div>
+    <p class="small" style="margin-top:18px">The mall and ghostfolio runs used <code>gw grep</code> and <code>gw uses</code>, which have since been removed: graphwine no longer searches text, and <code>gw at</code> places your own grep's hits in the graph. Index builds on those repos took 2.0 to 2.4 s.</p>
+  </div>
+</section>
+
+<section id="languages">
+  <div class="wrap">
+    <p class="kicker">What it reads</p>
+    <h2>Languages and frameworks</h2>
+    <div class="two">
+      <div class="card">
+        <h3>Java and Spring Boot</h3>
+        <p>Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS and application events. Composed annotations, filters and interceptors, <code>@Scheduled</code> jobs, <code>@PostConstruct</code> and runners. Maven multi-module repos with several apps.</p>
+      </div>
+      <div class="card">
+        <h3>TypeScript and JavaScript</h3>
+        <p>NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks and MCP tools. Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService. Nx, pnpm and Turbo workspaces.</p>
+      </div>
+    </div>
+    <p class="small" style="margin-top:16px">Python is not supported yet.</p>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap split even">
+    <div>
+      <p class="kicker">Install</p>
+      <h2>Set up a repo in one step</h2>
+      <ol class="steps">
+        <li><h3>Install once per machine</h3><p>Use <code>python</code> instead of <code>python3</code> on Windows. If gw is not found afterwards, the <a href="docs.html#path">docs</a> show how to add pip's scripts folder to PATH.</p>
+          <div class="codeblock"><pre id="c1">python3 -m pip install --user "git+https://github.com/HarshalKudale/graphwine"
+gw skill install</pre><button class="btn copy" type="button" data-copy="c1">Copy</button></div></li>
+        <li><h3>Set up the repo</h3><p>Type <code>/graphwine</code> in Claude Code, or run gw yourself from the repo root. <code>--dry-run</code> shows the plan first.</p>
+          <div class="codeblock"><pre id="c2">gw setup</pre><button class="btn copy" type="button" data-copy="c2">Copy</button></div></li>
+        <li><h3>Ask</h3><p>Start with <code>gw apis</code> or <code>gw entries</code>. For agents other than Claude Code, <code>gw instructions</code> prints the instruction block to paste into their file.</p></li>
+      </ol>
+    </div>
+    <div>
+      <div class="term"><div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div><pre tabindex="0"><span class="t-mut">$</span> <span class="t-cmd">gw setup</span>
+services:
+  mall-demo  (Spring Boot app module)
+    with shared modules: mall-common, mall-mbg
+  mall-admin  (Spring Boot app module)
+    with shared modules: mall-common, mall-mbg, mall-security
+  mall-search  (Spring Boot app module)
+    with shared modules: mall-common, mall-mbg
+  mall-portal  (Spring Boot app module)
+    with shared modules: mall-common, mall-mbg, mall-security
+indexed mall-demo: 258 files in 849 ms
+indexed mall-admin: 412 files in 1201 ms
+indexed mall-search: 256 files in 961 ms
+indexed mall-portal: 344 files in 1333 ms
+CLAUDE.md created
+installed graphwine hooks in .claude/settings.local.json
+git hooks: post-checkout, post-merge, post-rewrite installed
+done. Try: gw apis</pre></div>
+      <p class="small">Setup indexes each service into <code>&lt;service&gt;/.graphwine/</code> (which git-ignores itself), writes a gw block into CLAUDE.md (and AGENTS.md if present), adds Claude Code hint hooks to your own <code>.claude/settings.local.json</code> and adds post-checkout, post-merge and post-rewrite git hooks. <code>gw setup --remove</code> takes it all out again. <a href="docs.html#uninstall">Uninstall</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="gaps">
+  <div class="wrap">
+    <p class="kicker">Known gaps</p>
+    <h2>What it doesn't do yet</h2>
+    <ul class="gaps">
+      <li>Python is not supported.</li>
+      <li><code>gw type</code>, <code>gw field</code> and <code>gw config</code> are Java only.</li>
+      <li>Direct field access (<code>this.name = x</code>) and Spring EL bean references such as <code>@el.check</code> are not tracked.</li>
+      <li>Writes made by reflection are flagged, not resolved.</li>
+      <li>Recursion bounds and costs are read from the code's shape, so they are estimates.</li>
+      <li>The unresolved-calls list under <code>gw callers</code> is noisy for common names such as <code>get</code>.</li>
+      <li>RedisTemplate setup calls are counted as Redis operations.</li>
+      <li>In a shared module, only the code the service reaches is kept.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>graphwine</span>
+    <a href="https://github.com/HarshalKudale/graphwine">Source on GitHub</a>
+    <a href="docs.html">Docs</a>
+    <a href="https://github.com/HarshalKudale/graphwine/issues">Issues</a>
+    <span class="sp">Examples and maps built from macrozheng/mall and spring-petclinic-microservices (Apache-2.0).</span>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>
