@@ -1,0 +1,135 @@
+"""The command that runs a given set of tests, worked out from the build files around them (Maven, Gradle, Nx, Jest,
+Vitest, the repo's own package.json scripts), so an agent doesn't read pom.xml or package.json to find out."""
+import json
+import os
+import re
+import shlex
+
+
+def _up(start, stop, names):
+    d = os.path.abspath(start)
+    stop = os.path.abspath(stop)
+    while True:
+        for n in names:
+            if os.path.exists(os.path.join(d, n)):
+                return d, n
+        if d == stop or os.path.dirname(d) == d:
+            return None, None
+        d = os.path.dirname(d)
+
+
+def _top_pom(d):
+    top = d
+    p = os.path.dirname(d)
+    while os.path.exists(os.path.join(p, "pom.xml")) and p != os.path.dirname(p):
+        top = p
+        p = os.path.dirname(p)
+    return top
+
+
+def _rel(p):
+    r = os.path.relpath(p).replace("\\", "/")
+    return r
+
+
+def _cd(d, cmd):
+    r = _rel(d)
+    return cmd if r == "." else f"cd {shlex.quote(r)} && {cmd}"
+
+
+def java_cmds(tests, stop):
+    """tests: [(abs file, class simple name, method)] -> [command]"""
+    groups = {}
+    for f, cls, meth in tests:
+        d, kind = _up(os.path.dirname(f), stop, ("pom.xml", "build.gradle", "build.gradle.kts"))
+        if not d:
+            continue
+        groups.setdefault((d, kind), {}).setdefault(cls, set()).add(meth)
+    out = []
+    for (d, kind), classes in sorted(groups.items()):
+        sel = ",".join(c + ("#" + "+".join(sorted(m for m in ms if m)) if all(ms) and len(ms) <= 4 else "") for c, ms in sorted(classes.items()))
+        if kind == "pom.xml":
+            top = _top_pom(d)
+            mvn = "./mvnw" if os.path.exists(os.path.join(top, "mvnw")) else "mvn"
+            pl = "" if top == d else f" -pl {os.path.relpath(d, top).replace(os.sep, '/')} -am"
+            out.append(_cd(top, f"{mvn} -q{pl} test -Dtest='{sel}' -Dsurefire.failIfNoSpecifiedTests=false"))
+        else:
+            top = d
+            p = os.path.dirname(d)
+            while p != os.path.dirname(p) and (os.path.exists(os.path.join(p, "settings.gradle")) or os.path.exists(os.path.join(p, "settings.gradle.kts"))):
+                top = p
+                p = os.path.dirname(p)
+            gw = "./gradlew" if os.path.exists(os.path.join(top, "gradlew")) else "gradle"
+            task = "test" if top == d else ":" + os.path.relpath(d, top).replace(os.sep, ":") + ":test"
+            filt = " ".join(f"--tests '{c}'" for c in sorted(classes))
+            out.append(_cd(top, f"{gw} {task} {filt}"))
+    return out
+
+
+def _pkg(d):
+    try:
+        with open(os.path.join(d, "package.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def ts_cmds(files, stop):
+    """files: [abs spec file] -> [command]"""
+    out = []
+    by_dir = {}
+    for f in files:
+        proj, _ = _up(os.path.dirname(f), stop, ("project.json",))
+        cfg, cname = _up(os.path.dirname(f), stop, ("jest.config.ts", "jest.config.js", "jest.config.cjs", "jest.config.mjs", "jest.config.json",
+                                                   "vitest.config.ts", "vitest.config.js", "vitest.config.mts", "vite.config.ts"))
+        by_dir.setdefault((proj, cfg, cname), []).append(f)
+    top, _ = _up(stop, "/", (".git",))
+    top = top or stop
+    for (proj, cfg, cname), fs in sorted(by_dir.items(), key=lambda x: str(x[0])):
+        names = sorted({os.path.basename(f) for f in fs})
+        pkg_top = _pkg(top)
+        deps = {**pkg_top.get("dependencies", {}), **pkg_top.get("devDependencies", {})}
+        jest_v = re.match(r"\D*(\d+)", deps.get("jest", "") or "")
+        flag = "--testPathPatterns" if jest_v and int(jest_v.group(1)) >= 30 else "--testPathPattern"
+        pat = "|".join(re.escape(n) for n in names) if len(names) > 1 else names[0]
+        if proj:
+            try:
+                with open(os.path.join(proj, "project.json"), encoding="utf-8") as fh:
+                    pname = json.load(fh).get("name") or os.path.basename(proj)
+            except (OSError, ValueError):
+                pname = os.path.basename(proj)
+            script = next((k for k, v in pkg_top.get("scripts", {}).items() if re.search(rf"\bnx test {re.escape(pname)}\b", v)), None)
+            if script:
+                out.append(_cd(top, f"npm run {script} -- {flag}={shlex.quote(pat)}"))
+            else:
+                out.append(_cd(top, f"npx nx test {pname} {flag}={shlex.quote(pat)}"))
+            continue
+        if cname and cname.startswith(("vitest", "vite")):
+            out.append(_cd(cfg, "npx vitest run " + " ".join(shlex.quote(os.path.relpath(f, cfg).replace(os.sep, "/")) for f in fs)))
+        elif cfg:
+            out.append(_cd(cfg, "npx jest " + " ".join(shlex.quote(os.path.relpath(f, cfg).replace(os.sep, "/")) for f in fs)))
+        else:
+            d, _ = _up(os.path.dirname(fs[0]), stop, ("package.json",))
+            d = d or top
+            scripts = _pkg(d).get("scripts", {})
+            if "test" in scripts:
+                out.append(_cd(d, "npm test -- " + " ".join(shlex.quote(os.path.relpath(f, d).replace(os.sep, "/")) for f in fs)))
+    return out
+
+
+def commands(g, test_ids):
+    """Run commands for these test nodes of graph g."""
+    from .services import repo_top
+    stop = repo_top(g.root)
+    java, ts = [], []
+    for t in test_ids:
+        v = g.n.get(t)
+        if not v or not v["file"]:
+            continue
+        f = os.path.normpath(os.path.join(g.root, v["file"]))
+        if f.endswith((".java", ".kt")):
+            cls, _, meth = v["name"].rpartition(".")
+            java.append((f, cls.split(".")[-1], meth))
+        else:
+            ts.append(f)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop)

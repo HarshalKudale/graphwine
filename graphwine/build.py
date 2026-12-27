@@ -15,7 +15,7 @@ from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "28"  # extractor output version; a change re-parses every file
+XV = "32"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """
@@ -35,6 +35,10 @@ create index if not exists e_dst on edges(dst);
 create index if not exists n_owner on nodes(owner);
 create index if not exists n_file on nodes(file);
 create index if not exists t_fn on tests(fn);
+create table if not exists facc(fn text, owner text, field text, mode text, line int);
+create table if not exists flines(cid text primary key, lines text, cols text);
+create table if not exists config(key text, dflt text, cid text, field text, kind text);
+create index if not exists fa_owner on facc(owner, field);
 """
 COMMON = {"get", "set", "map", "of", "apply", "accept", "equals", "hashCode", "toString", "size", "add", "put",
           "build", "builder", "stream", "collect", "filter", "forEach", "isEmpty", "contains", "remove", "test",
@@ -385,8 +389,14 @@ class Graph(TSMixin):
                     for a, verb in spring.MAPPINGS.items():
                         if a in an:
                             p = spring.first(an[a].get("value") or an[a].get("path"))
+                            if verb is None:  # @RequestMapping(method = RequestMethod.PUT, ...)
+                                verb = str(spring.first(an[a].get("method")) or "ANY").split(".")[-1]
                             host = spring.first(feign.get("name") or feign.get("value") or feign.get("url"))
-                            kind, sub, label = "ext", "http", f"HTTP {verb or 'ANY'} {host}{p}"
+                            cm = {x[0]: x[1] for x in t["annots"]}.get("RequestMapping") or {}
+                            pre = "/".join(x.strip("/") for x in (spring.first(feign.get("path")),
+                                                                    spring.first(cm.get("value") or cm.get("path"))) if x and x.strip("/"))
+                            p = "/".join(x.strip("/") for x in (pre, p) if x and x.strip("/"))
+                            kind, sub, label = "ext", "http", f"HTTP {verb} {host.rstrip('/')}/{p}"
                 if kind == "fn" and t["kind"] == "interface" and not m["abstract"]:
                     sub = "default"
                 shown = cls.split(".")[-1] if m["name"] == "<init>" else m["name"]
@@ -437,6 +447,41 @@ class Graph(TSMixin):
             if t and name in t["fields"]:
                 return t["fields"][name], t
         return None, None
+
+    def accessor_field(self, fqn, name, argc, r=None):
+        """(declaring type, field, 'r'|'w') when calling `name` on a `fqn` reads or writes one of its fields through a
+        getter, setter or record accessor, written out or generated (Lombok @Data/@Getter/@Setter, records), or sets it
+        on a builder (X.builder().name(..)). None otherwise."""
+        cands = []
+        if argc == 0 and re.match(r"(get|is)[A-Z]", name):
+            f = name[3:] if name.startswith("get") else name[2:]
+            cands.append((f[:1].lower() + f[1:], "r"))
+            cands.append((f, "r"))
+        elif argc == 1 and re.match(r"set[A-Z]", name):
+            f = name[3:]
+            cands.append((f[:1].lower() + f[1:], "w"))
+            cands.append((f, "w"))
+        elif argc == 0:
+            cands.append((name, "r"))   # record accessor: point.x()
+        elif argc == 1:
+            cands.append((name, "w"))   # builder or fluent setter: X.builder().name(..), x.name(..)
+        for f, mode in cands:
+            ft, owner = self.field_type(fqn, f)
+            if ft is None or owner is None or owner.get("lang") == "ts":
+                continue
+            if argc == 0 and mode == "r" and not name.startswith(("get", "is")) and owner["kind"] != "record" \
+                    and not any(a[0] == "Accessors" for a in owner["annots"]):
+                continue
+            if argc == 1 and not name.startswith("set") and not any(a[0] in ("Builder", "SuperBuilder", "Accessors") for a in owner["annots"]):
+                continue
+            return owner["fqn"], f, mode
+        return None
+
+    def note_field(self, key, fqn, name, argc, line, r=None):
+        hit = self.accessor_field(fqn, name, argc, r)
+        if hit:
+            self.facc.add((key, hit[0], hit[1], hit[2], line))
+        return hit
 
     def typeof(self, r, ctx, m, depth=0):
         """Returns (type_string, ctx_type_for_resolving) or (None, None)."""
@@ -665,6 +710,7 @@ class Graph(TSMixin):
                         self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
         self.sites = set()
         self.unres = set()
+        self.facc = set()   # (fn key, declaring type, field, r|w, line)
         self.gates = defaultdict(list)
         self._ts_sites = []
         self.ts_names = defaultdict(list)
@@ -857,10 +903,18 @@ class Graph(TSMixin):
             fq = self.resolve_type(r[1], t)
         if via:
             conf = "exact"
+        if fq is None and r[0] == "call" and argc == 1:  # X.builder().name(..).pid(..): fields set on a builder
+            chain, base = self.chain_names(r)
+            if "builder" in chain and base and base[0] == "name":
+                bfq = self.resolve_type(base[1], t)
+                if bfq and self.note_field(key, bfq, name, argc, line, r):
+                    return True
         if fq:
             hits = self.by_args(self.lookup(fq, name, argc), args, t, m)
             if hits:
                 return self.link(key, hits, line, conf, cond, via)
+            if fq in self.types and self.types[fq].get("lang") != "ts" and self.note_field(key, fq, name, argc, line, r):
+                return True   # a generated getter or setter (Lombok, record): a field read or write, not a call
             if self.repo.get(fq):
                 ext = self.all_ext_supers(fq)
                 k = self.ext_node(f"{fq}#{name}", "db", f"DB {self.types[fq]['name']}.{name}", owner=fq, short=name)
@@ -973,6 +1027,8 @@ class Graph(TSMixin):
         if tgt is None:
             return hk in self._mbgk  # MyBatis criteria call: known, not drawn; else test-only or skipped
         if tgt["sub"] == "acc" or (tgt["sub"] == "ctor" and tgt["owner"] in getattr(self, "_mbg", ())):
+            if tgt["sub"] == "acc" and hm.get("name"):
+                self.note_field(key, tgt["owner"], hm["name"], len(hm["params"]), line)
             return True   # getters/setters: known, not drawn
         kind = {"db": "db", "http": "http", "queue": "queue"}.get(tgt["sub"] if tgt["kind"] == "ext" else "", "call")
         if "Async" in tgt["tags"]:
@@ -1183,6 +1239,9 @@ class Graph(TSMixin):
         con.execute("delete from entries")
         con.execute("delete from tests")
         con.execute("delete from sites")
+        con.execute("delete from facc")
+        con.execute("delete from config")
+        con.execute("delete from flines")
         try:
             con.execute("delete from fts")
         except sqlite3.OperationalError:
@@ -1206,8 +1265,9 @@ class Graph(TSMixin):
                 r["cycle"] = [ids.get(x, x) for x in r["cycle"]]
         cids = {}
         owners = {n["owner"] for n in self.nodes.values()}
+        used = self.used_types(owners, live)
         for fqn, t in self.types.items():
-            if t["lib"] and fqn not in owners and not (t.get("lang") == "ts" and t["kind"] != "module"):
+            if t["lib"] and fqn not in owners and fqn not in used and not (t.get("lang") == "ts" and t["kind"] != "module"):
                 continue
             cids[fqn] = short_id("c:" + fqn, taken)
         fcount = defaultdict(int)
@@ -1217,6 +1277,8 @@ class Graph(TSMixin):
         for fqn, cid in cids.items():
             t = self.types[fqn]
             parent = fqn.rpartition(".")[0] if "." in t["name"] else ""
+            if t.get("flines"):
+                con.execute("insert into flines values(?,?,?)", (cid, json.dumps(t["flines"]), json.dumps(t.get("fcols") or {})))
             con.execute("insert into containers values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (cid, ("test" if t["test"] else t["kind"]), t["name"], fqn, rel(t["file"]), t["line"], t["end"],
                          cids.get(parent, ""), json.dumps(t["annots"]), json.dumps(t["extends"]),
@@ -1257,10 +1319,108 @@ class Graph(TSMixin):
                 con.execute("insert into entries values(?,?,?,?)",
                             (ids[k], kind, label, rcount.get(k, 0)))
         con.executemany("insert into tests values(?,?,?)", tests)
+        con.executemany("insert into config values(?,?,?,?,?)", self.config_keys(cids))
+        con.executemany("insert into facc values(?,?,?,?,?)",
+                        sorted({(ids[k], cids[o], f, mode, ln) for k, o, f, mode, ln in self.facc if k in ids and o in cids}))
         stats = {"files": len({t["file"] for t in self.types.values() if not t["lib"]}),
                  "lib_files": len({t["file"] for t in self.types.values() if t["lib"]}),
                  "types": len(cids), "resolved": self.resolved, "unresolved": self.unresolved}
         con.execute("insert or replace into meta values('stats', ?)", (json.dumps(stats),))
+
+    def config_keys(self, cids):
+        """(key, default, class id, field, kind) for every Spring config key the code reads: @Value("${a.b:x}") fields,
+        and @ConfigurationProperties(prefix) classes field by field (nested classes as a.b.c)."""
+        kebab = lambda f: re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", f).lower()
+        out = []
+        for fqn, cid in cids.items():
+            t = self.types[fqn]
+            if t.get("lang") == "ts":
+                continue
+            for f, v in t["consts"].items():
+                if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
+                    key, _, dflt = v[2:-1].partition(":")
+                    out.append((key, dflt, cid, f, "value"))
+            cp = next((a[1] for a in t["annots"] if a[0] == "ConfigurationProperties"), None)
+            if cp is None:
+                continue
+            prefix = cp.get("prefix") or cp.get("value") or ""
+            if not isinstance(prefix, str):
+                continue
+            def walk(tt, pre, depth):
+                for f, ft in tt["fields"].items():
+                    key = (pre + "." if pre else "") + kebab(f)
+                    nfq = self.resolve_type(ft, tt)
+                    nt = self.types.get(nfq) if nfq else None
+                    if nt and nt.get("lang") != "ts" and nt["kind"] == "class" and depth < 3 and nfq in cids and nt["fields"]:
+                        walk(nt, key, depth + 1)
+                    else:
+                        out.append((key, "", cids.get(tt["fqn"], cid), f, "props"))
+            walk(t, prefix, 0)
+        return out
+
+    def used_types(self, owners, live):
+        """Project types this service uses without owning a kept function: the entities, DTOs, criteria and enums its
+        functions take, return, read fields of or store, with their supertypes and field types. Kept in a shared module so
+        `gw type`, `gw find` and `gw ls --fields` can show them."""
+        seeds = set(o for _, o, _, _, _ in self.facc)
+        for k in live:
+            n = self.nodes[k]
+            if n.get("m") is None or n["t"].get("lang") == "ts":
+                continue
+            ctx = n["t"]
+            for ty in [n["ret"]] + [p[0] for p in n["params"]]:
+                for part in [ty] + type_args(ty or ""):
+                    fq = self.resolve_type(part, ctx) if part else None
+                    if fq:
+                        seeds.add(fq)
+            if self.repo.get(n["owner"]):
+                for s0 in ctx["extends"] + ctx["implements"]:
+                    for part in type_args(s0):
+                        fq = self.resolve_type(part, ctx)
+                        if fq:
+                            seeds.add(fq)
+        for o in owners:  # field types of kept classes (an entity's @ManyToOne Dept dept)
+            t = self.types.get(o)
+            if t and t.get("lang") != "ts":
+                for ft in t["fields"].values():
+                    for part in [ft] + type_args(ft):
+                        fq = self.resolve_type(part, t)
+                        if fq:
+                            seeds.add(fq)
+        used = set()
+        q = deque(seeds)
+        while q:
+            fq = q.popleft()
+            if fq in used or fq not in self.types or self.types[fq].get("lang") == "ts":
+                continue
+            used.add(fq)
+            q.extend(self.supers(fq))
+            t = self.types[fq]
+            for ft in t["fields"].values():  # Dept.roles -> Role, LoginProperties.rateLimit -> RateLimit
+                for part in [ft] + type_args(ft):
+                    nf = self.resolve_type(part, t)
+                    if nf and nf not in used:
+                        q.append(nf)
+        # types that mirror a used one: its mapper (BaseMapper<OrderDto, Order>) and its look-alikes (OrderDto, OrderVo)
+        from .datatypes import stem
+        stems = {}
+        for fq in used:
+            t = self.types[fq]
+            if t["kind"] in ("class", "record") and t["fields"]:
+                st = stem(t["name"])
+                if len(st) >= 3:
+                    stems.setdefault(st, set()).add(fq)
+        simple = {self.types[fq]["name"].split(".")[-1] for fq in used}
+        for fq, t in self.types.items():
+            if fq in used or t.get("lang") == "ts" or t["test"]:
+                continue
+            sups = t["extends"] + t["implements"]
+            if t["kind"] == "interface" and re.search(r"(Mapper|Convert|Converter|Assembler)$", t["name"]) and \
+                    any(base_type(a) in simple for sp in sups for a in type_args(sp)):
+                used.add(fq)
+            elif t["kind"] in ("class", "record") and t["fields"] and stem(t["name"]) in stems and "." not in t["name"]:
+                used.add(fq)
+        return used
 
     def layout(self, group, layer, out, inn, y0):
         cols = defaultdict(list)
