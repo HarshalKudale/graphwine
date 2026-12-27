@@ -64,14 +64,18 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
 ## Commands
 
     gw find NAME              functions, classes, routes and externals by name (exact, then prefix; not file contents)
+    gw type CLASS             a class's fields (line, column), table, mappers, look-alike DTOs, APIs that take or return it
+    gw field CLASS.f          every read and write of a field through getters, setters, records and builders, with code
+    gw sites FN               every place to edit when FN changes: interface, implementations, call sites with code, tests
+    gw config [key]           Spring config keys the code reads: value per profile file, reading functions, endpoints
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
-    gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type
-    gw callees FN / trace FN  down to database, HTTP, queue and cache calls
-    gw impact FN              entry points, paths and tests a change touches
+    gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callees FN / trace FN  down to database, HTTP, queue and cache calls; trace goes on into the repo's other services over HTTP (--local stays)
+    gw impact FN              entry points, paths and tests a change touches, with the command that runs those tests
     gw path A B               shortest call path
-    gw tests FN               tests that reach a function
+    gw tests FN               tests that reach a function, and the command that runs them (Maven, Gradle, Nx, Jest, Vitest)
     gw takes TYPE / returns TYPE
     gw touches db|redis|http|NAME   endpoints reaching a table, mapper or cache (--writes --reads)
     gw apis [text]            every HTTP API, with handler and body type
@@ -94,7 +98,13 @@ A name that matches several overloads of one method (`RedisService.del`) answers
 
 Output marks: `?` guessed edge, `(if)` conditional call, `(impl)` interface dispatch, `↻` a call to itself (recursion). Add `--json` for machine output.
 
+Between services: an HTTP call one service makes (a Feign client, RestTemplate, WebClient, fetch) is matched to the route in a sibling service's index
+by the host it names (Feign client name, `http://customers-service`, `localhost:PORT`) and the path, with that service's context path
+(from its application.yml, or the config server's `<name>.yml`) taken off. `gw trace` continues into the handler; `gw callers`, `gw impact` and `gw sites` on a route list the services that call it.
+
 ## Benchmark
+
+See `bench/coding/README.md` for coding work (add a field, a request across services, a signature change, config keys, tests to run) on eladmin and piggymetrics, this version against the previous one with fresh agents: all answers correct in both, about a fifth less work per task and the biggest gains on config (6.5 tool calls against 11) and running tests (3.5 against 5).
 
 See `bench/README.md`. On macrozheng/mall, 13 questions with repeat runs, every tool answered correctly.
 graphwine used about half the tokens and half the tool calls of Graphify and of grep, and was best or level on every question.
@@ -105,6 +115,6 @@ The fixes made there (paths, several services, composed route annotations, Sprin
 See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
-Known gaps: Python is not supported yet; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
+Known gaps: Python is not supported yet; `gw type`, `gw field` and `gw config` are Java only; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
 In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.

@@ -851,7 +851,95 @@ def cmd_callers(args):
                 extra = (extra or []) + [y for y in x if y not in (extra or [])]
     lines += text_lines(extra, args)
     docs[0]["unresolved_calls"] = extra
+    rl, rr = remote_callers(g, args, ids)
+    lines += rl
+    if rr:
+        docs[0]["remote_callers"] = rr
     emit(args, docs[0] if len(docs) == 1 else docs, "\n".join(lines))
+
+
+def cmd_sites(args):
+    """Everything to edit when a function's signature or behaviour changes: its declarations (interface method,
+    implementations, overrides) and every call site with the code on that line, tests listed apart."""
+    g = load(args)
+    ids = [i for r in args.ref for i in g.many(r)]
+    decl = []
+    todo = list(ids)
+    while todo:  # the interface method, its implementations and overrides change together
+        x = todo.pop()
+        if x in decl:
+            continue
+        decl.append(x)
+        todo += [e["dst"] for e in g.out[x] if e["kind"] == "dispatch"] + [e["src"] for e in g.inn[x] if e["kind"] == "dispatch"]
+    decl.sort(key=lambda k: (g.n[k]["sub"] != "abstract", g.n[k]["file"], g.n[k]["line"]))
+    lines = [f"edit sites for {', '.join(g.n[i]['name'] for i in ids)}"]
+    lines.append(f"declarations ({len(decl)}):")
+    for k in decl:
+        v = g.n[k]
+        what = "interface" if v["sub"] == "abstract" else ("implementation" if k not in ids else "")
+        lines.append(f"  {g.path(v['file'], v['line'])}  {v['name']}  {v['sig']}" + (f"  [{what}]" if what else ""))
+    calls, tcalls = [], []
+    for k in decl:
+        for e in g.inn[k]:
+            if e["kind"] == "dispatch" or e["src"] in decl:
+                continue
+            s2 = g.n[e["src"]]
+            # an interface method and its implementations are one overload: group by the method the caller names
+            head = next((d for d in ids if d == k or k in {x["dst"] for x in g.out[d] if x["kind"] == "dispatch"}
+                         or d in {x["dst"] for x in g.out[k] if x["kind"] == "dispatch"}), k)
+            for ln in e["lines"] or [e["line"] or s2["line"]]:
+                (tcalls if s2["kind"] == "test" else calls).append((s2["file"], ln, e["src"], e["conf"], head))
+    calls = sorted(set(calls))
+    tcalls = sorted(set(tcalls))
+    data = {"declarations": [{"id": k, "name": g.n[k]["name"], "file": g.n[k]["file"], "line": g.n[k]["line"]} for k in decl],
+            "calls": [], "test_calls": []}
+    heads = sorted({c[4] for c in calls + tcalls}, key=lambda k: (g.n[k]["line"]))
+    per = len(heads) > 1  # overloads: say which one each call is
+    def code_of(f, ln, n=110):
+        t = _filetext(g, f)
+        return t[ln - 1].strip()[:n] if 0 < ln <= len(t) else ""
+    if not calls:
+        lines.append("call sites: none in the graph")
+    for h in (heads if per else [None]):
+        cs = [c for c in calls if h is None or c[4] == h]
+        tc = [c for c in tcalls if h is None or c[4] == h]
+        what = f" of {g.n[h]['short']}({', '.join(base_type_short(p[0]) for p in g.n[h]['params'])})" if per else ""
+        if cs:
+            nfiles = len({c[0] for c in cs})
+            lines.append(f"call sites{what} ({len(cs)} in {nfiles} file{'s' if nfiles != 1 else ''}):")
+            shown, more = cap(cs, args, 40)
+            for f, ln, src, conf, _ in shown:
+                eps = [g.n[e]["label"] for e in g.n[src]["entries"][:2] if e in g.n]
+                lines.append(f"  {g.path(f, ln)}  {g.n[src]['name']}{'?' if conf != 'exact' else ''}  {code_of(f, ln)}" + (f"  <{', '.join(eps)}>" if eps else ""))
+            if more:
+                lines.append(more)
+        if tc:
+            lines.append(f"{'  ' if cs else ''}in tests{what if not cs else ''} ({len(tc)} in {len({c[0] for c in tc})} file{'s' if len({c[0] for c in tc}) != 1 else ''}):")
+            ts_, more = cap(tc, args, 15)
+            for f, ln, src, conf, _ in ts_:
+                lines.append(f"{'  ' if cs else ''}  {g.path(f, ln)}  {code_of(f, ln, 100)}")
+            if more:
+                lines.append(more)
+    for f, ln, src, conf, h in calls:
+        data["calls"].append({"file": f, "line": ln, "fn": g.n[src]["name"], "target": h})
+    data["test_calls"] = [{"file": f, "line": ln, "target": h} for f, ln, _, _, h in tcalls]
+    extra = None if args.no_rg else []
+    if extra is not None:
+        for k in ids:
+            for x in unresolved_calls(g, k) or []:
+                if x not in extra:
+                    extra.append(x)
+    lines += text_lines(extra, args)
+    data["unresolved_calls"] = extra
+    rl, rr = remote_callers(g, args, decl)
+    lines += rl
+    data["remote_callers"] = rr
+    emit(args, data, "\n".join(lines))
+
+
+def base_type_short(t):
+    from .java import base_type
+    return base_type(t) or t
 
 
 def cmd_callees(args):
@@ -876,7 +964,112 @@ def cmd_trace(args):
             ext["beans"].add(x["name"])
     if ext:
         lines.append("reaches " + "; ".join(f"{t}: {', '.join(sorted(v))}" for t, v in sorted(ext.items())))
-    emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()]}, "\n".join(lines))
+    remote = []
+    if not getattr(args, "local", False):
+        lines += remote_trace(g, args, [k for k in reach if g.n[k]["kind"] == "ext" and g.n[k]["sub"] == "http"], remote, {(args._root, i)})
+    emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()],
+                "remote": remote}, "\n".join(lines))
+
+
+def siblings(args):
+    """The repo's other service indexes, for following HTTP calls between services."""
+    if not hasattr(args, "_sib"):
+        from .services import Siblings
+        def opener(r):
+            con, _ = build.ensure(r)
+            return G(r, con)
+        args._sib = Siblings(args._root, opener)
+    return args._sib
+
+
+def remote_trace(g, args, http_ids, out, seen, level=0, indent=""):
+    """Follow outgoing HTTP calls into the sibling services that serve them, and trace on from their handlers."""
+    if not http_ids or level > 2:
+        return []
+    sib = siblings(args)
+    if not sib.roots:
+        return []
+    lines = []
+    for x in sorted(http_ids, key=lambda k: g.n[k]["label"]):
+        hits = sib.serve(g.n[x]["label"])
+        if not hits:
+            continue
+        if not lines and level == 0:
+            lines.append("over HTTP into other services in this repo:")
+        frm = ", ".join(sorted({g.n[e["src"]]["name"] for e in g.inn[x] if g.n[e["src"]]["kind"] != "test"}))
+        for r, g2, eid in hits[:3]:
+            v2 = g2.n[eid]
+            svc = sib.name(r)
+            lines.append(f"{indent}  {g.n[x]['label'][5:]}" + (f" (by {frm})" if frm else "") +
+                         f" → [{svc}] {v2['label']}  {v2['name']} {eid}  {g2.path(v2['file'], v2['line'])}")
+            out.append({"call": g.n[x]["label"], "service": svc, "entry": v2["label"], "handler": v2["name"], "file": v2["file"], "line": v2["line"]})
+            if (r, eid) in seen:
+                lines.append(f"{indent}    (already shown above)")
+                continue
+            seen.add((r, eid))
+            sub = tree(g2, eid, "dst", min(args.d, 6), args)
+            lines += [indent + "  " + t for t in sub]
+            reach2 = walk(g2, eid, "dst", min(args.d, 6))
+            ext2 = defaultdict(set)
+            for k in reach2:
+                y = g2.n[k]
+                if y["kind"] == "ext":
+                    ext2[KTAG.get(y["sub"], "ext")].add(y["name"] if y["sub"] == "db" else y["label"].split(" ", 1)[-1])
+            if ext2:
+                lines.append(f"{indent}    [{svc}] reaches " + "; ".join(f"{t}: {', '.join(sorted(vv))}" for t, vv in sorted(ext2.items())))
+            if level < 2:
+                sib2 = siblings_for(args, r)
+                lines += remote_trace(g2, _with_sib(args, sib2), [k for k in reach2 if g2.n[k]["kind"] == "ext" and g2.n[k]["sub"] == "http"],
+                                      out, seen, level + 1, indent + "  ")
+    return lines
+
+
+def remote_callers(g, args, ids):
+    """Lines and records for HTTP calls from sibling services that land on any of these entry points."""
+    lines, recs = [], []
+    if getattr(args, "local", False):
+        return lines, recs
+    eids = [i for i in ids if g.ent.get(i, {}).get("kind") == "http"]
+    if not eids:
+        return lines, recs
+    sib = siblings(args)
+    if not sib.roots:
+        return lines, recs
+    for i in eids:
+        for r, g2, x in sib.callers_of_route(g, i):
+            svc = sib.name(r)
+            for e in g2.inn[x]:
+                s2 = g2.n[e["src"]]
+                if s2["kind"] == "test":
+                    continue
+                eps = [g2.n[k]["label"] for k in s2["entries"] if k in g2.n][:4]
+                lines.append(f"  [{svc}] {s2['name']} {e['src']}  {g2.path(s2['file'], e['line'])}  {g2.n[x]['label'][5:]}" +
+                             (f"  <{', '.join(eps)}>" if eps else ""))
+                recs.append({"service": svc, "caller": s2["name"], "file": s2["file"], "line": e["line"], "call": g2.n[x]["label"], "entries": eps})
+    if lines:
+        lines.insert(0, f"called over HTTP from other services ({len(lines)}):")
+    return lines, recs
+
+
+def siblings_for(args, root):
+    from .services import Siblings
+    cache = getattr(args, "_sibs", None)
+    if cache is None:
+        cache = args._sibs = {}
+    if root not in cache:
+        base = siblings(args)
+        s = Siblings(root, base.opener)
+        s._g = base._g  # share opened indexes
+        s._info = base._info
+        cache[root] = s
+    return cache[root]
+
+
+def _with_sib(args, sib):
+    import copy
+    a = copy.copy(args)
+    a._sib = sib
+    return a
 
 
 def cmd_path(args):
@@ -1027,10 +1220,13 @@ def cmd_impact(args):
     if tests:
         ts, more = cap(tests, args, 8)
         lines.append("tests: " + ", ".join(g.n[t]["name"] for t in ts) + (f" {more.strip()}" if more else ""))
+        lines += run_lines(g, tests)
     extra = None if args.no_rg or len(ids) > 1 else unresolved_calls(g, ids[0])
     lines += text_lines(extra, args)
+    rl, rr = remote_callers(g, args, sorted(set(ids) | set(ents)))
+    lines += rl
     emit(args, {"targets": ids, "fns": fns, "entries": [{"id": k, "label": g.n[k]["label"]} for k in ents],
-                "tests": tests, "unresolved_calls": extra}, "\n".join(lines))
+                "tests": tests, "unresolved_calls": extra, "remote_callers": rr}, "\n".join(lines))
 
 
 def cmd_tests(args):
@@ -1050,7 +1246,22 @@ def cmd_tests(args):
             if n and k != i:
                 near.append(f"  {g.n[k]['name']} {k} ({d} up, {n} tests)")
         lines += near[:5] or ["  none"]
-    emit(args, [{"test": t, "depth": d} for t, d in rows], "\n".join(lines))
+    run = run_lines(g, [t for t, _ in rows])
+    lines += run
+    emit(args, {"tests": [{"test": t, "name": g.n[t]["name"], "depth": d} for t, d in rows], "run": [x[7:] for x in run]} if args.json and run
+         else [{"test": t, "depth": d} for t, d in rows], "\n".join(lines))
+
+
+def run_lines(g, test_ids):
+    """'run: <command>' lines for these tests (from the folder gw runs in)."""
+    if not test_ids:
+        return []
+    from . import testcmd
+    try:
+        cmds = testcmd.commands(g, test_ids)
+    except Exception:  # a build file we can't read must not break the answer
+        return []
+    return [f"  run: {c}" for c in cmds]
 
 
 def cmd_changed(args):
@@ -1096,6 +1307,18 @@ def cmd_types(args, which):
     hits.sort(key=lambda v: (v["file"], v["line"]))
     shown, more = cap(hits, args, 25)
     emit(args, shown, f"{len(hits)} fns {which} {t}:\n" + "\n".join(f"  {v['id']} {v['name']}  {v['sig']}" for v in shown) + ("\n" + more if more else ""))
+
+
+def cmd_type(args):
+    from . import datatypes
+    g = load(args)
+    datatypes.run(args, g, fail, emit, _filetext)
+
+
+def cmd_config(args):
+    from . import config
+    g = load(args)
+    config.run(args, g, fail, emit, _filetext)
 
 
 def cmd_entries(args):
@@ -1639,18 +1862,27 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type", ref, depth(1), norg)
+    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type", ref, depth(1), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
+    add("sites", cmd_sites, "every place to edit when a function changes: declarations, overrides, call sites with their code, tests",
+        lambda p: p.add_argument("ref", nargs="+"), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
     add("callees", cmd_callees, "what this calls", ref, depth(1))
-    add("trace", cmd_trace, "call tree down from an entry point or function", ref, depth(8))
+    add("trace", cmd_trace, "call tree down from an entry point or function, on into other services it calls over HTTP", ref, depth(8),
+        lambda p: p.add_argument("--local", action="store_true", help="stay in this service"))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
     add("touches", cmd_touches, "entry points that reach a table, mapper, cache or remote service (db|redis|http|queue or a name)",
         lambda p: p.add_argument("q", nargs="+"), lambda p: p.add_argument("--writes", action="store_true"),
         lambda p: p.add_argument("--reads", action="store_true"))
-    add("impact", cmd_impact, "what is affected if this changes: fns, entry points, tests", lambda p: p.add_argument("ref", nargs="+"), depth(0), norg)
+    add("impact", cmd_impact, "what is affected if this changes: fns, entry points, tests", lambda p: p.add_argument("ref", nargs="+"), depth(0), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
     add("tests", cmd_tests, "tests that reach this function", ref)
     add("changed", cmd_changed, "impact of functions changed in a git diff", lambda p: p.add_argument("range", nargs="?"), depth(0), norg)
     add("takes", lambda a: cmd_types(a, "takes"), "functions with a parameter of this type", lambda p: p.add_argument("type"))
     add("returns", lambda a: cmd_types(a, "returns"), "functions that return this type", lambda p: p.add_argument("type"))
+    add("type", cmd_type, "a class or record with its fields, tables, mappers, look-alike DTOs and the functions and APIs that take or return it",
+        lambda p: p.add_argument("ref", help="Class, or Class.field (same as gw field)"))
+    add("field", cmd_type, "every read and write of one field (getters, setters, records, builders), with code and entry points",
+        lambda p: p.add_argument("ref", help="Class.field"))
+    add("config", cmd_config, "Spring config keys the code reads: value per config file and profile, reading functions, entry points",
+        lambda p: p.add_argument("q", nargs="*", help="part of a key, field, class or function"))
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
     add("loose", cmd_loose, "functions no entry point reaches")
@@ -1694,7 +1926,7 @@ def main(argv=None):
 
 
 # Commands that read one index. Run at a monorepo root above several indexes, they run in each and keep the answers.
-FANOUT = {"stats", "find", "node", "src", "ls", "callers", "callees", "trace", "path", "touches", "impact", "tests", "changed",
+FANOUT = {"type", "field", "sites", "config", "stats", "find", "node", "src", "ls", "callers", "callees", "trace", "path", "touches", "impact", "tests", "changed",
           "takes", "returns", "entries", "loose", "recursion", "at", "apis", "ext", "stack"}
 EMPTY = re.compile(r"^(0 |nothing in the graph|no |none\b)|^\S+.*\n  none in the graph$|no project frames", re.I)
 

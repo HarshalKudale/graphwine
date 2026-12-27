@@ -146,6 +146,13 @@ def rx(n):
         return ["field", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("field"))]
     if ty == "method_invocation":
         args = n.child_by_field_name("arguments")
+        nm, obj = _t(n.child_by_field_name("name")), n.child_by_field_name("object")
+        first = args.named_children[0] if args is not None and args.named_children else None
+        # Mockito: verify(mock).set(..), verify(mock, never()).set(..), doReturn(x).when(mock).set(..) call the mock's own type
+        if first is not None and ((nm in ("verify", "spy") and (obj is None or _t(obj) in ("Mockito", "BDDMockito"))) or
+                                  (nm == "when" and obj is not None and obj.type == "method_invocation" and
+                                   _t(obj.child_by_field_name("name")) in ("doReturn", "doThrow", "doNothing", "doAnswer", "doCallRealMethod"))):
+            return rx(first)
         return ["call", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("name")),
                 len(args.named_children) if args is not None else 0]
     if ty == "object_creation_expression":
@@ -321,7 +328,7 @@ def extract(path, data):
         mods = _modifiers(n)
         t = {"name": full, "kind": kind, "line": n.start_point[0] + 1, "end": n.end_point[0] + 1,
              "annots": _annotations(mods), "mods": _mod_words(mods), "doc": _doc(n),
-             "extends": [], "implements": [], "fields": {}, "methods": [], "consts": {}}
+             "extends": [], "implements": [], "fields": {}, "methods": [], "consts": {}, "flines": {}, "fcols": {}}
         sc = n.child_by_field_name("superclass")
         if sc is not None:
             t["extends"] = [_t(x) for x in sc.named_children]
@@ -336,6 +343,7 @@ def extract(path, data):
         if n.type == "record_declaration":
             for p in _params(n.child_by_field_name("parameters")):
                 t["fields"][p[1]] = p[0]
+                t["flines"][p[1]] = n.start_point[0] + 1
         body = n.child_by_field_name("body")
         members = []
         if body is not None:
@@ -349,17 +357,30 @@ def extract(path, data):
                 ft = _t(m.child_by_field_name("type"))
                 mw = _mod_words(_modifiers(m))
                 # @Value("${svc.base-url}") String baseUrl: a URL or topic built from it reads as ${svc.base-url}
-                val = next((a[1].get("value") for a in _annotations(_modifiers(m)) if a[0] == "Value"), None)
+                fan = _annotations(_modifiers(m))
+                val = next((a[1].get("value") for a in fan if a[0] == "Value"), None)
+                # the column (or JSON / document key) a field is stored under, when an annotation renames it
+                col = next((a[1].get("name") or a[1].get("value") for a in fan
+                            if a[0] in ("Column", "TableField", "TableId", "JoinColumn", "Field", "JsonProperty", "SerializedName")
+                            and isinstance(a[1].get("name") or a[1].get("value"), str)), None)
                 for d in m.named_children:
                     if d.type == "variable_declarator":
                         fn = _t(d.child_by_field_name("name"))
                         t["fields"][fn] = ft
+                        t["flines"][fn] = d.start_point[0] + 1
+                        if col:
+                            t["fcols"][fn] = col
                         if isinstance(val, str) and val.startswith("${"):
                             t["consts"][fn] = val
                         v = d.child_by_field_name("value")
                         if v is not None and ("final" in mw or m.type == "constant_declaration"):
                             sv = _str_value(v)
                             if isinstance(sv, str) and v.type in ("string_literal", "binary_expression"):
+                                t["consts"][fn] = sv
+                        elif v is not None and v.type == "string_literal":
+                            # private String hostname = "http://visits-service/": a base URL with a setter for tests
+                            sv = _str_value(v)
+                            if isinstance(sv, str) and re.match(r"(\w+://|/)", sv):
                                 t["consts"][fn] = sv
             elif m.type in ("method_declaration", "constructor_declaration", "compact_constructor_declaration"):
                 is_ctor = m.type != "method_declaration"

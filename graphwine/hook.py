@@ -85,7 +85,7 @@ def _say(event, text):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
 
 
-CMDS = ("`gw trace|callers|impact|path|touches|apis|ext|entries|find|node|ls|stack|at`")
+CMDS = ("`gw trace|callers|impact|sites|path|touches|apis|ext|entries|find|node|ls|type|field|config|tests|stack|at`")
 
 
 def _where(cwd):
@@ -132,6 +132,13 @@ def hook_run(kind):
         pat = ti.get("pattern", "")
         roots, how = _where(ti.get("path") or cwd)
         word = re.fullmatch(r"(?:\\b)?([A-Za-z_]\w*)(?:\\s\*\\\(|\\\(|\(|\\b)?", pat)
+        acc = re.fullmatch(r"(?:\\b|\\.)?(?:get|set|is)([A-Z]\w*)(?:\\b|\\\(|\()?", pat)
+        if roots and acc:
+            c = _dash_c(roots[0], cwd) if len(roots) == 1 else ""
+            f = acc.group(1)[:1].lower() + acc.group(1)[1:]
+            _say("PostToolUse", f"graphwine (optional): `gw {c}field CLASS.{f}` lists every read and write of that field with its code "
+                                f"and endpoints (getters, setters, builders), typed by class; `gw {c}type CLASS` shows the class's fields.")
+            return
         if roots and word:
             n = word.group(1)
             c = _dash_c(roots[0], cwd) if len(roots) == 1 else ("" if all(not _dash_c(r, cwd) for r in roots) else "-C <service> ")
