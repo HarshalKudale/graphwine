@@ -7,5 +7,17 @@ Q3	new	pre-fix	149986	12	61	partial	missed 6 Mockito verify lines in gw output, 
 Q3	old	1	150944	9	45	yes	4 main + 7 test lines
 Q4	new	1	137285	6	26	yes	4 rate-limit keys + single-login with values and readers
 Q4	old	1	154877	11	47	yes	same, plus DB sys_config keys
-Q5	new	1	125882	3	12	yes	6 tests + command from gw
+Q5	new	pre-fix	125882	3	12	partial	6 tests; gw command lacked -DskipTests=false (eladmin pom skips tests by default), so it would run nothing; fixed after this run, not averaged
 Q5	old	1	128737	5	20	yes	6 tests; command worked out from pom (added -DskipTests=false)
+Q1	new	2	143960	10	42	yes	same plan; used gw type Dept
+Q1	old	2	147007	10	44	yes	same plan
+Q2	new	2	136684	8	34	yes	full path
+Q2	old	2	140099	8	40	yes	full path
+Q3	new	2	150810	17	73	yes	4 main + 7 test lines from gw sites; then traced the @el.check SpEL path to more endpoints by hand
+Q3	new	3	140491	8	45	yes	4 main + 7 test lines
+Q3	old	2	145415	10	48	yes	4 main + 7 test lines
+Q4	new	2	141306	7	32	yes	keys, values, readers; plus DB keys
+Q4	old	2	148334	11	43	yes	same
+Q5	new	2	126048	3	12	yes	6 tests; gw command ran the whole class, agent narrowed to #update*
+Q5	new	3	126724	4	13	yes	same
+Q5	old	2	128308	5	19	yes	6 tests; command from pom

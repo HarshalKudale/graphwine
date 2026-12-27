@@ -47,7 +47,7 @@ def java_cmds(tests, stop):
         groups.setdefault((d, kind), {}).setdefault(cls, set()).add(meth)
     out = []
     for (d, kind), classes in sorted(groups.items()):
-        sel = ",".join(c + ("#" + "+".join(sorted(m for m in ms if m)) if all(ms) and len(ms) <= 4 else "") for c, ms in sorted(classes.items()))
+        sel = ",".join(c + ("#" + "+".join(sorted(m for m in ms if m)) if all(ms) and len(ms) <= 8 else "") for c, ms in sorted(classes.items()))
         if kind == "pom.xml":
             top = _top_pom(d)
             mvn = "./mvnw" if os.path.exists(os.path.join(top, "mvnw")) else "mvn"
