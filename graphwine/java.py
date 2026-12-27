@@ -146,6 +146,13 @@ def rx(n):
         return ["field", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("field"))]
     if ty == "method_invocation":
         args = n.child_by_field_name("arguments")
+        nm, obj = _t(n.child_by_field_name("name")), n.child_by_field_name("object")
+        first = args.named_children[0] if args is not None and args.named_children else None
+        # Mockito: verify(mock).set(..), verify(mock, never()).set(..), doReturn(x).when(mock).set(..) call the mock's own type
+        if first is not None and ((nm in ("verify", "spy") and (obj is None or _t(obj) in ("Mockito", "BDDMockito"))) or
+                                  (nm == "when" and obj is not None and obj.type == "method_invocation" and
+                                   _t(obj.child_by_field_name("name")) in ("doReturn", "doThrow", "doNothing", "doAnswer", "doCallRealMethod"))):
+            return rx(first)
         return ["call", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("name")),
                 len(args.named_children) if args is not None else 0]
     if ty == "object_creation_expression":

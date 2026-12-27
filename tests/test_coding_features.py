@@ -138,6 +138,12 @@ import org.junit.jupiter.api.Test;
 public class OrderServiceImplTest {
     @Test
     public void updatesNote() { new OrderServiceImpl(null, null).update(null, "n"); }
+    @Test
+    public void verifiesMock() {
+        OrderService svc = org.mockito.Mockito.mock(OrderService.class);
+        verify(svc, never()).update(any(), anyString());
+        doNothing().when(svc).update(null, "z");
+    }
 }
 """,
 }
@@ -233,7 +239,8 @@ class CodingFeatures(unittest.TestCase):
         self.assertIn("[interface]", out)
         self.assertIn("OrderServiceImpl.update", out)
         self.assertRegex(out, r"OrderController.java:\d+  OrderController.update  service.update\(order, \"x\"\);  <PUT /orders/\{id\}>")
-        self.assertIn("in tests (1", out)
+        self.assertIn("in tests (3", out)       # a direct call, plus verify(mock).update(..) and doNothing().when(mock).update(..)
+        self.assertIn("verify(svc, never()).update(any(), anyString());", out)
 
     # ---- across services ----
     def test_feign_request_mapping_method_and_path(self):
@@ -261,7 +268,7 @@ class CodingFeatures(unittest.TestCase):
     # ---- tests and how to run them ----
     def test_tests_print_a_run_command(self):
         out = run(self.root, "-C", "orders", "tests", "OrderServiceImpl.update")
-        self.assertIn("run: mvn -q -pl orders -am test -Dtest='OrderServiceImplTest#updatesNote' -Dsurefire.failIfNoSpecifiedTests=false", out)
+        self.assertIn("run: mvn -q -pl orders -am test -Dtest='OrderServiceImplTest#updatesNote+verifiesMock' -Dsurefire.failIfNoSpecifiedTests=false", out)
 
     # ---- config ----
     def test_config_keys_values_and_readers(self):

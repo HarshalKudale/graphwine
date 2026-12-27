@@ -15,7 +15,7 @@ from . import java, node, recur, spring, ts
 from .java import base_type, type_args
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "32"  # extractor output version; a change re-parses every file
+XV = "33"  # extractor output version; a change re-parses every file
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
              "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
 SCHEMA = """

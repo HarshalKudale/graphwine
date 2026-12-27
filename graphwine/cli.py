@@ -902,27 +902,27 @@ def cmd_sites(args):
         lines.append("call sites: none in the graph")
     for h in (heads if per else [None]):
         cs = [c for c in calls if h is None or c[4] == h]
-        if not cs:
-            continue
-        nfiles = len({c[0] for c in cs})
+        tc = [c for c in tcalls if h is None or c[4] == h]
         what = f" of {g.n[h]['short']}({', '.join(base_type_short(p[0]) for p in g.n[h]['params'])})" if per else ""
-        lines.append(f"call sites{what} ({len(cs)} in {nfiles} file{'s' if nfiles != 1 else ''}):")
-        shown, more = cap(cs, args, 40)
-        for f, ln, src, conf, _ in shown:
-            eps = [g.n[e]["label"] for e in g.n[src]["entries"][:2] if e in g.n]
-            lines.append(f"  {g.path(f, ln)}  {g.n[src]['name']}{'?' if conf != 'exact' else ''}  {code_of(f, ln)}" + (f"  <{', '.join(eps)}>" if eps else ""))
-        if more:
-            lines.append(more)
+        if cs:
+            nfiles = len({c[0] for c in cs})
+            lines.append(f"call sites{what} ({len(cs)} in {nfiles} file{'s' if nfiles != 1 else ''}):")
+            shown, more = cap(cs, args, 40)
+            for f, ln, src, conf, _ in shown:
+                eps = [g.n[e]["label"] for e in g.n[src]["entries"][:2] if e in g.n]
+                lines.append(f"  {g.path(f, ln)}  {g.n[src]['name']}{'?' if conf != 'exact' else ''}  {code_of(f, ln)}" + (f"  <{', '.join(eps)}>" if eps else ""))
+            if more:
+                lines.append(more)
+        if tc:
+            lines.append(f"{'  ' if cs else ''}in tests{what if not cs else ''} ({len(tc)} in {len({c[0] for c in tc})} file{'s' if len({c[0] for c in tc}) != 1 else ''}):")
+            ts_, more = cap(tc, args, 15)
+            for f, ln, src, conf, _ in ts_:
+                lines.append(f"{'  ' if cs else ''}  {g.path(f, ln)}  {code_of(f, ln, 100)}")
+            if more:
+                lines.append(more)
     for f, ln, src, conf, h in calls:
         data["calls"].append({"file": f, "line": ln, "fn": g.n[src]["name"], "target": h})
-    if tcalls:
-        lines.append(f"in tests ({len(tcalls)} in {len({c[0] for c in tcalls})} files):")
-        ts_, more = cap(tcalls, args, 12)
-        for f, ln, src, conf, h in ts_:
-            lines.append(f"  {g.path(f, ln)}  {code_of(f, ln, 90)}" + (f"  [{g.n[h]['short']}/{len(g.n[h]['params'])}]" if per else ""))
-        if more:
-            lines.append(more)
-        data["test_calls"] = [{"file": f, "line": ln, "target": h} for f, ln, _, _, h in tcalls]
+    data["test_calls"] = [{"file": f, "line": ln, "target": h} for f, ln, _, _, h in tcalls]
     extra = None if args.no_rg else []
     if extra is not None:
         for k in ids:

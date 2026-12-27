@@ -1,0 +1,2 @@
+question	arm	run	tokens	tool_calls	duration_s	correct	note
+Q2	new	1	142341	10	47	yes	full path incl. statistics-service; also gateway/auth extras
