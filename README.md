@@ -1,5 +1,10 @@
 # graphwine
 
+[![Deploy](https://github.com/HarshalKudale/graphwine/actions/workflows/pages.yml/badge.svg)](https://github.com/HarshalKudale/graphwine/actions/workflows/pages.yml)
+[![Stars](https://img.shields.io/github/stars/HarshalKudale/graphwine?style=flat)](https://github.com/HarshalKudale/graphwine/stargazers)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy_me_a_coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/codewrath)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-sponsor-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/HarshalKudale)
+
 A 2D map of every function in a service, linked by call stacks, for agents and people.
 graphwine walks every call chain from every entry point (HTTP routes, listeners, jobs, beans, main) and merges them into one graph, the "vine".
 It sits next to grep, not in place of it. Agents keep using their own grep or rg for text; graphwine answers the graph questions grep needs several hops for: who calls this, what an endpoint reaches, what a change affects, which entry points lead to a line. Answers are a few hundred tokens with file and line.
@@ -118,10 +123,3 @@ and graphwine used the fewest tokens, calls and time on every question: 141K tok
 Known gaps: Python is not supported yet; `gw type`, `gw field` and `gw config` are Java only; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
 In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.
-
-## Support
-
-If graphwine helps you, you can buy me a coffee on Ko-fi or sponsor the work on GitHub.
-
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy_me_a_coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/codewrath)
-[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-sponsor-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/HarshalKudale)
