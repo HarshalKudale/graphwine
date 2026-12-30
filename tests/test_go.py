@@ -251,6 +251,72 @@ class GoTest(unittest.TestCase):
         self.assertIn("cmd/api/main.go", out)
         self.assertEqual([(self.root, "Go program (go.mod)", [])], agent.detect_services(self.root))
 
+    def test_other_routers_and_databases(self):
+        with tempfile.TemporaryDirectory() as root:
+            write(root, "", {
+                "go.mod": "module ex.com/m\n\ngo 1.22\n",
+                "e.go": '''package main
+
+import (
+	"github.com/labstack/echo/v4"
+	"github.com/jmoiron/sqlx"
+	"gorm.io/gorm"
+)
+
+type API struct {
+	db *sqlx.DB
+	orm *gorm.DB
+}
+
+type User struct{ ID int }
+
+func (a *API) list(c echo.Context) error {
+	var us []User
+	return a.db.Select(&us, "SELECT * FROM users")
+}
+
+func (a *API) add(c echo.Context) error { return a.orm.Create(&User{}).Error }
+
+func main() {
+	a := &API{}
+	e := echo.New()
+	g := e.Group("/api")
+	g.GET("/users", a.list)
+	g.POST("/users", a.add)
+}
+''',
+                "f/f.go": '''package f
+
+import (
+	"net/http"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/gorilla/mux"
+)
+
+func ping(c *fiber.Ctx) error { return nil }
+
+func show(w http.ResponseWriter, r *http.Request) {}
+
+func Fiber() {
+	app := fiber.New()
+	v := app.Group("/f")
+	v.Get("/ping", ping)
+}
+
+func Mux() {
+	r := mux.NewRouter()
+	s := r.PathPrefix("/m").Subrouter()
+	s.HandleFunc("/show/{id}", show).Methods("GET")
+}
+'''})
+            run(root, "index", ".")
+            out = run(root, "entries")
+            for want in ("GET /api/users", "POST /api/users", "GET /f/ping", "GET /m/show/{id}"):
+                self.assertIn(want, out)
+            self.assertIn("users", run(root, "trace", "GET /api/users").split("reaches db")[-1])
+            self.assertIn("User.Create", run(root, "trace", "POST /api/users"))
+
 
 if __name__ == "__main__":
     unittest.main()

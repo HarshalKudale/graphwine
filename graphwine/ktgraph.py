@@ -117,6 +117,9 @@ class KtMixin:
             if "." not in enc[len(ctx["pkg"]) + 1:]:
                 break
             enc = enc.rpartition(".")[0]
+        for imp in ctx["imports"] if not hits and not ctx.get("cs") else ():  # import app.Database.query, a member of an object
+            if imp.endswith("." + name) and imp.rpartition(".")[0] in self.types:
+                hits = self.lookup(imp.rpartition(".")[0], name, argc)
         if not hits:
             cs, nm = self.kt_topfn(name, ctx)
             for c in self.kt_near(cs, ctx):

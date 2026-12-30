@@ -93,8 +93,11 @@ class OrderTest(private val mockMvc: MockMvc) {
 }
 KTOR = {
     "build.gradle.kts": "",
+    "src/main/kotlin/Db.kt": "package app.db\n\nobject Db {\n    suspend fun <T> dbQuery(block: suspend () -> T): T = block()\n}\n",
     "src/main/kotlin/App.kt": '''import io.ktor.server.application.*
 import io.ktor.server.routing.*
+
+import app.db.Db.dbQuery
 
 object Users : IntIdTable() {
     val name = varchar("name", 50)
@@ -124,7 +127,7 @@ fun Route.users(service: UserService) {
 class UserService {
     private val client = HttpClient(CIO)
     fun one(id: Int) = Users.select { Users.name eq "x" }
-    suspend fun add() { Users.insert { }; client.post("https://mail.example.com/send") }
+    suspend fun add() { dbQuery { Users.insert { } }; client.post("https://mail.example.com/send") }
 }
 ''',
 }
@@ -174,6 +177,7 @@ class KotlinTest(unittest.TestCase):
         self.assertIn("Users.select", run(self.ktor, "trace", "GET /v1/users/{id}"))
         out = run(self.ktor, "trace", "POST /v1/users")
         self.assertIn("Users.insert", out)
+        self.assertIn("Db.dbQuery", out)
         self.assertIn("https://mail.example.com/send", out)
 
 

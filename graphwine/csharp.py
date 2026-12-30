@@ -148,6 +148,9 @@ class _Body:
         if f.type == "member_binding_expression":
             nm = f.child_by_field_name("name")
             return env.get("?") or ["other"], self.simple(nm), self.targ(nm)
+        if f.type == "conditional_access_expression":  # p?.Run() in older grammars: the call sits around the ?.
+            k = f.named_children
+            return self.callee(k[-1], dict(env, **{"?": self.rx(k[0], env, d + 1)}), d + 1)
         if f.type in ("identifier", "generic_name"):
             return ["none"], self.simple(f), self.targ(f)
         return ["none"], None, ""
@@ -271,6 +274,8 @@ class _Body:
                             stack.append((x, cond, env, n, ""))
                         else:
                             stack.append((x, cond, env, n, ""))
+                    if f.type == "conditional_access_expression":
+                        stack.append((f.named_children[0], cond, env, n, ""))
                     if f.type == "member_access_expression":
                         ob = f.child_by_field_name("expression")
                         if ob is not None:

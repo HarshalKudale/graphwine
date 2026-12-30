@@ -8,6 +8,9 @@ Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS, application events; composed annotations such as a custom `@AnonymousPostMapping`).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
 - Python: FastAPI, Flask, Django and Django REST framework routes with their router, blueprint and `include()` prefixes; class-based views; Celery, RQ and Dramatiq tasks; click and typer commands, console scripts, signals, middleware and `__main__`. `Depends(...)` is followed like a call. SQLAlchemy, SQLModel, Django ORM, pymongo and raw SQL; Redis and Django's cache; requests, httpx and aiohttp; Kafka, RabbitMQ and boto3. pytest fixtures and Django tests.
+- Go: net/http, chi, gin, echo, gorilla/mux and fiber routes with their group, mount and middleware; interfaces matched by their methods, generics, closures; database/sql, sqlx, gorm and Redis; gRPC services, cobra commands, cron jobs.
+- Kotlin: Spring as in Java (Java and Kotlin files call each other), and Ktor routes with nested prefixes; top-level and extension functions, scope functions, inferred types; Exposed tables; JUnit and Kotest.
+- C#: ASP.NET controllers, minimal APIs with `MapGroup` prefixes, Razor Pages, SignalR hubs, hosted services, Azure functions; MediatR and MassTransit messages linked to their handlers; EF Core, Dapper, HttpClient; partial classes, LINQ, extension methods; xUnit, NUnit and MSTest. `.razor` and `.cshtml` markup is not read.
 
 ## Install and set up a repo
 
@@ -37,7 +40,7 @@ pip installs `gw` into a scripts folder and warns when that folder is not on PAT
 Check with `gw --version`.
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
-- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
+- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries), Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies), Go programs, .NET solutions with a web or worker project, and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
 - indexes each one into `<service>/.graphwine/`, which git-ignores itself,
 - writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
 - adds the Claude Code hint hooks to `.claude/settings.local.json` (your own file, kept out of git),
@@ -119,6 +122,9 @@ See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 quest
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
 See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
+
+See `bench/go/README.md` for Go and `bench/kotlin-csharp/README.md` for Kotlin and C#. There is no independent referee in those two, only the two graphs set against each other.
+On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 
 Known gaps: `gw config` reads Spring config only, so not Django settings or environment variables; Python has no type checker behind it, so a call on an object whose type graphwine can't tell from annotations, constructors or imports is left out (or marked `?` when only one method has that name), and migrations are skipped; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
