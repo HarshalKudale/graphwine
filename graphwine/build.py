@@ -313,30 +313,110 @@ def _parse_all(paths, size):
         yield _parse(p)
 
 
-def ensure(root, libs=None, force=False, quiet=False):
+class Superseded(Exception):
+    """A background refresh gave way: the files changed again after it had looked at them."""
+
+
+class BuildLock:
+    """One rebuild at a time. Whoever comes second waits and usually finds the work done. A background refresh that
+    started before the newest edit is told to stop, since its result would be out of date. The operating system drops
+    the lock when its process ends, however it ends."""
+
+    def __init__(self, root, background):
+        self.dir, self.background, self.fh, self.start = os.path.join(root, ".graphwine"), background, None, 0
+
+    def _try(self):
+        """True: ours. False: someone else's. None: no locks on this file system."""
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except (BlockingIOError, PermissionError):
+            return False
+        except (OSError, ImportError):
+            return None
+
+    def _note(self, name, value=None):
+        p = os.path.join(self.dir, name)
+        try:
+            if value is None:
+                with open(p, encoding="utf8") as fh:
+                    return float(fh.read() or 0)
+            with open(p, "w", encoding="utf8") as fh:
+                fh.write(repr(value))
+        except (OSError, ValueError):
+            pass
+        return 0
+
+    def take(self, newest):
+        """Wait for the lock; newest is when the last changed file was written. True when another build ran meanwhile."""
+        try:
+            self.fh = open(os.path.join(self.dir, "build.lock"), "a+")
+        except OSError:
+            return False
+        waited, end = False, time.time() + 120
+        while self._try() is False and time.time() < end:
+            if newest > self._note("build.start"):
+                self._note("build.stop", time.time())
+            waited = True
+            time.sleep(0.03)
+        return waited
+
+    def begin(self):  # self.start: just before the files were looked at
+        self._note("build.start", self.start if self.background else self.start + 1e9)  # someone waits for this one: never stopped
+
+    def check(self):
+        if self.background and self._note("build.stop") > self.start:
+            raise Superseded
+
+    def drop(self):
+        if self.fh:
+            self.fh.close()
+            self.fh = None
+
+
+def ensure(root, libs=None, force=False, quiet=False, background=False):
     """Bring the index up to date. Cheap when nothing changed: one stat per file."""
     on = gc.isenabled()
     gc.disable()  # a build makes millions of objects that all stay: collecting in between only costs time
     try:
-        return _ensure(root, libs, force)
+        lock = BuildLock(root, background)
+        try:
+            return _ensure(root, libs, force, lock)
+        finally:
+            lock.drop()
     finally:
         if on:
             gc.enable()
 
 
-def _ensure(root, libs, force):
+def _ensure(root, libs, force, lock):
     t0 = time.time()
     con = connect(root)
     roots = get_roots(con, root, libs)
-    on_disk = discover(roots)
-    known = {r[0]: (r[1], r[2]) for r in con.execute("select path, mtime, size from files")}
-    xv = con.execute("select v from meta where k='xv'").fetchone()
-    version = code_version()
-    force = force or not xv or xv[0] != version
-    changed = [p for p, (m, s, _) in on_disk.items() if force or known.get(p) != (m, s)]
-    gone = [p for p in known if p not in on_disk]
-    if not changed and not gone and con.execute("select 1 from meta where k='built_at'").fetchone():
-        return con, 0
+    version, asked, held = code_version(), force, False
+    while True:
+        lock.start = time.time()
+        on_disk = discover(roots)
+        known = {r[0]: (r[1], r[2]) for r in con.execute("select path, mtime, size from files")}
+        xv = con.execute("select v from meta where k='xv'").fetchone()
+        force = asked or not xv or xv[0] != version
+        changed = [p for p, (m, s, _) in on_disk.items() if force or known.get(p) != (m, s)]
+        gone = [p for p in known if p not in on_disk]
+        if not changed and not gone and con.execute("select 1 from meta where k='built_at'").fetchone():
+            return con, 0
+        if held:
+            break
+        con.commit()  # get_roots may have written: nothing may stay locked while waiting
+        held = True
+        if not lock.take(time.time() if gone else max((on_disk[p][0] for p in changed), default=0)):
+            break
+    lock.begin()
     for p in gone:
         con.execute("delete from files where path=?", (p,))
     row = con.execute("select v from meta where k='skipped'").fetchone()
@@ -363,7 +443,8 @@ def _ensure(root, libs, force):
         con.commit()
         return con, 0
     files = [(r[0], r[1], marshal.loads(zlib.decompress(r[2]))) for r in con.execute("select path, lib, data from files")]
-    Graph(files, os.path.abspath(root), roots).save(con)
+    lock.check()
+    Graph(files, os.path.abspath(root), roots, lock.check).save(con)
     con.execute("insert or replace into meta values('xv', ?)", (version,))
     con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))
     con.execute("insert or replace into meta values('build_ms', ?)", (str(int((time.time() - t0) * 1000)),))
@@ -396,8 +477,9 @@ def expand_annots(annots, meta, depth=0):
 class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMixin):
     _rt = _sups = None   # caches, once the class hierarchy is known
 
-    def __init__(self, files, root, roots=()):
+    def __init__(self, files, root, roots=(), check=lambda: None):
         self.root = root
+        self.check = check       # raises when a background build should give way
         self.types = {}          # fqn -> type dict (+ file ctx)
         self.simple = defaultdict(list)
         self.by_pkg = defaultdict(set)
@@ -1002,7 +1084,9 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
             for k in ks:
                 if self.nodes[k]["t"].get("lang") == "ts" and nm != "<module>" and not nm.startswith("<") and not self.nodes[k]["t"].get("sfcown"):
                     self.ts_names[nm].append(k)
-        for key, n in list(self.nodes.items()):
+        for i, (key, n) in enumerate(list(self.nodes.items())):
+            if i % 1000 == 0:
+                self.check()
             m, t = n["m"], n["t"]
             if m is None or n["kind"] == "ext":
                 continue
@@ -1462,6 +1546,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         return {k: v for k, v in out.items() if k[0] != k[1]}
 
     def save(self, con):
+        self.check()
         out = defaultdict(list)
         inn = defaultdict(list)
         for e in self.edges.values():
@@ -1592,6 +1677,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         # facts for the one-line summary
         for k, n in self.nodes.items():
             n["summary"] = self.summarize(k, n, out)
+        self.check()
         con.execute("delete from nodes")
         con.execute("delete from edges")
         con.execute("delete from containers")
@@ -1663,6 +1749,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                              rel(n["file"]), n["label"]))
             except sqlite3.OperationalError:
                 pass
+        self.check()
         for e in edges:
             con.execute("insert into edges(src,dst,kind,line,conf,cond,n,via,req,off,lines) values(?,?,?,?,?,?,?,?,?,?,?)",
                         (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"],

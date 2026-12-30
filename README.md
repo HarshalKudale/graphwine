@@ -67,7 +67,8 @@ If `gw` is not on PATH, use `python3 -m graphwine` in its place for steps 1 and 
 ## How the index stays current
 
 Every gw command checks each source file's size and modification time and re-parses only the files that changed, then relinks the graph from the cached per-file results (about 0.1 s when nothing changed, under a second for a few changed files on a 1,000-file service). So the index always matches the working tree you have checked out: two people, or two branches, each get the graph of their own code.
-The git hooks only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same incremental refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit, so a hook there would only slow commits down.
+In Claude Code, the edit hook starts that work as soon as a file is edited, in the background, so it is usually done before the next question (on a 5,800-file C# repo the wait after an edit goes from about 10 s to 1 s). Only one refresh runs at a time: a question joins one that is up to date, and one that a newer edit has overtaken gives way. Run `gw setup` again to add it to an existing install.
+The git hooks also only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same incremental refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit, so a hook there would only slow commits down.
 
 ## Commands
 

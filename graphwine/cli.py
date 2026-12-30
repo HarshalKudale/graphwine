@@ -328,6 +328,12 @@ def cmd_index(args):
     root = os.path.abspath(args.dir)
     import time
     t = time.time()
+    if args.background:  # after an edit: get the index ready before the next question
+        try:
+            build.ensure(root, background=True)
+        except build.Superseded:
+            pass
+        return
     con, n = build.ensure(root, libs=args.lib, force=args.force)
     g = G(root, con)
     print(stats_line(g) + f" | indexed {n} files in {int((time.time() - t) * 1000)} ms")
@@ -2271,6 +2277,7 @@ def main(argv=None):
     depth = lambda d: (lambda p: p.add_argument("-d", type=int, default=d, help="depth"))
     norg = lambda p: p.add_argument("--no-unresolved", "--no-text", "--no-rg", dest="no_rg", action="store_true", help="skip the calls the graph could not type")
     p = add("index", cmd_index, "build or refresh the index for a service directory")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("dir", nargs="?", default=".")
     p.add_argument("--lib", action="append", help="extra source dir (shared module); only what the service reaches is kept")
     p.add_argument("--force", action="store_true")
