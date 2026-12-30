@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 
+from . import sfc
 from .grammar import Lazy
 from .java import MAX_CHAIN, concat_parts, is_guard
 
@@ -29,7 +30,7 @@ SUITE_CALLS = {"describe", "fdescribe", "xdescribe", "context", "suite"}
 
 
 def is_source(path):
-    return path.endswith(EXTS) and not path.endswith((".d.ts", ".min.js", ".bundle.js"))
+    return path.endswith(EXTS + sfc.EXTS) and not path.endswith((".d.ts", ".min.js", ".bundle.js"))
 
 
 def is_test_path(path):
@@ -44,7 +45,7 @@ def modname(path):
     stem = re.sub(r"\.[cm]?[jt]sx?$", "", b)
     if stem == "index":
         stem = os.path.basename(os.path.dirname(path)) + "-index"
-    return stem.replace(".", "-") or "module"
+    return stem.replace(".", "-") or "module"  # Foo.vue is Foo-vue: Foo.ts may sit beside it
 
 
 def _t(n):
@@ -121,6 +122,17 @@ def _strs(n):
                 out.append(x)
         return " | ".join(out)
     return _str(n)
+
+
+def _every(n, types):
+    """Every node of these types under n, functions and classes included."""
+    out, st = [], [n]
+    while st:
+        x = st.pop()
+        if x.type in types:
+            out.append(x)
+        st.extend(reversed(x.named_children))
+    return out
 
 
 def _descend(n, typ):
@@ -338,9 +350,10 @@ class Ext:
         self.types = []
         self.out = {"path": path, "lang": "ts", "package": "", "imports": [], "static_imports": [], "rawimports": [],
                     "exports": {}, "reexports": [], "default": None, "routes": [], "mounts": [], "appconf": {},
-                    "models": {}, "objmembers": {}, "types": self.types}
+                    "models": {}, "objmembers": {}, "pages": [], "types": self.types}
         self.test = is_test_path(path)
         self._names = {}
+        self.sfc = None   # (component name, setup script) of a .vue or .svelte file
 
     # ---------- functions ----------
     def uniq(self, name):
@@ -380,7 +393,7 @@ class Ext:
         m = {"name": name, "ret": ret, "params": params, "annots": list(annots), "mods": mods,
              "sk": name + "(" + ",".join(p[1].rstrip("?") for p in params) + ")",
              "line": node.start_point[0] + 1, "end": node.end_point[0] + 1, "doc": _doc(node),
-             "calls": b.calls, "locals": b.locals, "throws": sorted(set(b.throws)), "abstract": body is None,
+             "calls": b.calls, "refs": [r for r in b.refs if r[0] not in b.locals], "locals": b.locals, "throws": sorted(set(b.throws)), "abstract": body is None,
              "acc": acc, "hash": hashlib.sha1(text).hexdigest()[:10], "loc": node.end_point[0] - node.start_point[0] + 1}
         if not ret and body is not None and fnode is not None and fnode.type != "arrow_function":
             it = infer_ret(b.rvals if body.type == "statement_block" else [body], "async" in mods)
@@ -431,15 +444,59 @@ class Ext:
         self.top = top
         for c in root.named_children:
             self.stmt(c, top, exported=False)
-        if top.calls:
+        if top.calls or top.refs:
             self.mod["methods"].append({"name": "<module>", "ret": "", "params": [], "annots": [], "mods": [],
                                         "sk": "<module>()", "line": 1, "end": root.end_point[0] + 1, "doc": "",
-                                        "calls": top.calls, "locals": top.locals, "throws": [], "abstract": False,
+                                        "calls": top.calls, "refs": [r for r in top.refs if r[0] not in top.locals], "locals": top.locals, "throws": [], "abstract": False,
                                         "acc": False, "hash": "", "loc": 0, "toplevel": True})
+        if b"component" in self.data or b"element" in self.data:
+            self.pages(root)
         self.mod["end"] = root.end_point[0] + 1
         self.mod["vals"].update({k: v for k, v in top.locals.items() if k not in self.mod["vals"]})
         self.types.append(self.mod)
         return self.out
+
+    def pages(self, root):
+        """{ path: '/login', component: Login | () => import('./Login.vue') } and <Route path="/login" element={<Login/>}/>:
+        the component a client-side router shows at a path, with the paths of the routes it is nested in."""
+        def of(n):
+            """(path, component) of a route object or a <Route> element"""
+            if n.type == "object":
+                kv = {_t(p.child_by_field_name("key")).strip("'\""): p.child_by_field_name("value") for p in n.named_children if p.type == "pair"}
+            else:
+                kv = {}
+                for a in n.named_children:
+                    if a.type == "jsx_attribute" and len(a.named_children) > 1:
+                        v = a.named_children[-1]
+                        kv[_t(a.named_children[0])] = v.named_children[0] if v.type == "jsx_expression" and v.named_children else v
+            return kv.get("path"), next((kv[k] for k in ("component", "element", "Component") if k in kv), None), kv
+
+        for n in _every(root, ("object", "jsx_self_closing_element", "jsx_opening_element")):
+            if n.type != "object" and _t(n.child_by_field_name("name")) != "Route":
+                continue
+            path, comp, kv = of(n)
+            if comp is None or (path is None or _str(path) is None) and not (n.type != "object" and "index" in _t(n)):
+                continue
+            imp = next((_str(c.child_by_field_name("arguments").named_children[0]) for c in _every(comp, ("call_expression",))
+                        if _t(c.child_by_field_name("function")) == "import" and c.child_by_field_name("arguments").named_children), None)
+            if imp:
+                ref = ["imp", imp]
+            elif comp.type == "identifier":
+                ref = ["name", _t(comp)]
+            elif comp.type in ("jsx_self_closing_element", "jsx_element"):
+                e = comp if comp.type == "jsx_self_closing_element" else comp.named_children[0]
+                ref = ["name", _t(e.child_by_field_name("name"))]
+            else:
+                continue
+            full, up = _str(path) if path is not None else "", n.parent.parent if n.type == "jsx_opening_element" else n.parent
+            while up is not None and not full.startswith("/"):
+                o = up if up.type == "object" else up.named_children[0] if up.type == "jsx_element" and up.named_children else None
+                if o is not None and (o.type == "object" or _t(o.child_by_field_name("name")) == "Route"):
+                    above = _str(of(o)[0]) if of(o)[0] is not None else None
+                    if above:
+                        full = above.rstrip("/") + "/" + full
+                up = up.parent
+            self.out["pages"].append(["/" + full.strip("/"), ref])
 
     def stmt(self, c, top, exported, decorators=()):
         ty = c.type
@@ -533,7 +590,62 @@ class Ext:
         if v is not None:  # export default <expr>
             self.out["default"] = self.default_of(v, "default", top)
 
+    def options_class(self, name, node, obj, sections):
+        """An object whose functions share a `this` (a Vue options component, a Pinia store) as a class."""
+        t = {"name": name, "kind": "class", "line": node.start_point[0] + 1, "end": node.end_point[0] + 1, "annots": [], "mods": [],
+             "doc": _doc(node), "extends": [], "implements": [], "fields": {}, "methods": [], "consts": {}, "fannots": {}}
+
+        def take(o, deep):
+            for p in o.named_children:
+                key = _t(p.child_by_field_name("key") or p.child_by_field_name("name")).strip("'\"")
+                val = p.child_by_field_name("value")
+                if p.type == "method_definition" or p.type == "pair" and self.inner_fn(val) is not None:
+                    if not any(m["name"] == key for m in t["methods"]):
+                        t["methods"].append(self.method(key, p, p if p.type == "method_definition" else self.inner_fn(val)))
+                elif deep and p.type == "pair" and key in sections and val.type == "object":
+                    take(val, False)
+        take(obj, True)
+        self.types.append(t)
+        return name
+
+    def store(self, name, v, decl):
+        """const useCart = defineStore('cart', { actions } or () => { .. }): a function that returns the class CartStore."""
+        args = v.child_by_field_name("arguments")
+        a = args.named_children[-1] if args is not None and args.named_children else None
+        if a is None or a.type not in FUNCS and a.type != "object":
+            return False
+        cname = sfc.pascal(re.sub(r"^use(?=[A-Z])|Store$", "", name)) + "Store"
+        m = self.method(self.uniq(name), decl, a if a.type in FUNCS else None)
+        m.update(ret=cname, abstract=False)
+        if a.type == "object":
+            self.options_class(cname, v, a, ("actions", "getters"))
+        else:
+            body = a.child_by_field_name("body")
+            self.options_class(cname, v, args, ())
+            t = self.types[-1]
+            t["methods"] = []
+            for c in body.named_children if body is not None and body.type == "statement_block" else ():
+                ds = [(c, c, c.child_by_field_name("name"))] if c.type == "function_declaration" else \
+                    [(d, self.inner_fn(d.child_by_field_name("value")), d.child_by_field_name("name")) for d in c.named_children if d.type == "variable_declarator"]
+                for d, fn, nm in ds:
+                    if fn is not None:
+                        t["methods"].append(self.method(_t(nm), d, fn, inherit_locals=m["locals"]))
+            own = {x["name"] for x in t["methods"]}
+            m["calls"] = [c for c in m["calls"] if not any(x["line"] <= c[3] <= x["end"] for x in t["methods"])]
+            for c in (c for x in t["methods"] for c in x["calls"]):
+                if c[1] == ["none"] and c[0] in own:
+                    c[1] = ["this"]
+        self.mod["methods"].append(m)
+        return True
+
     def default_of(self, v, name, top):
+        if self.sfc:
+            o = v if v.type == "object" else next((a for a in v.child_by_field_name("arguments").named_children if a.type == "object"), None) \
+                if v.type == "call_expression" else None
+            if o is not None and not self.sfc[1]:
+                return ["name", self.options_class(self.sfc[0], v, o, ("methods", "computed", "watch", "filters"))]
+            if self.sfc[1]:  # beside a setup script it only holds options such as inheritAttrs
+                return None
         if v.type == "identifier":
             return ["name", _t(v)]
         if v.type in ("class", "class_declaration"):
@@ -636,6 +748,12 @@ class Ext:
                 if src:
                     self.out["rawimports"].append([name, _t(v.child_by_field_name("property")), src])
                     return
+        if v is not None and v.type == "call_expression" and _t(v.child_by_field_name("function")) == "defineStore" and self.store(name, v, decl):
+            return
+        m = re.match(r"(?:defineAsyncComponent|(?:React\.)?lazy)\b.*?\bimport\(\s*(?:/\*.*?\*/\s*)?[\"']([^\"']+)[\"']", _t(v), re.S) if v is not None and v.type == "call_expression" else None
+        if m:
+            self.out["rawimports"].append([name, "default", m.group(1)])
+            return
         fn = self.inner_fn(v)
         if fn is not None:
             self.mod["methods"].append(self.method(self.uniq(name), decl if decl.parent is None or decl.parent.type != "export_statement" else decl.parent, fn))
@@ -876,6 +994,7 @@ class _Body:
     def __init__(self, ext):
         self.ext = ext
         self.calls, self.locals, self.throws, self.returns, self.rvals = [], {}, [], [], []
+        self.refs = []  # names handed over as values: addEventListener("x", onDragEnd), { handler: save }
 
     @staticmethod
     def step(p, x, cond, req):
@@ -1011,6 +1130,12 @@ class _Body:
         while stack:
             c, cond, req, up, nested = stack.pop()
             ty = c.type
+            if ty in ("arguments", "array"):
+                self.refs += [(_t(x), x.start_point[0] + 1) for x in c.named_children if x.type == "identifier"]
+            elif ty in ("pair", "assignment_expression"):
+                x = c.child_by_field_name("value" if ty == "pair" else "right")
+                if x is not None and x.type == "identifier":
+                    self.refs.append((_t(x), x.start_point[0] + 1))
             if ty == "call_expression":
                 fn = c.child_by_field_name("function")
                 if self.route(c, fn, stop):
@@ -1053,6 +1178,8 @@ class _Body:
                         op["_req"] = sorted(set(req))
                     self.calls.append([name, r, argc, (at or c).start_point[0] + 1, cond, _arg0(args), _args(args), a0t,
                                        op])
+                    if name in ("createApp", "createSSRApp") and argc and args.named_children[0].type == "identifier":  # Vue starts at this component
+                        self.calls.append([_t(args.named_children[0]), ["none"], 1, c.start_point[0] + 1, cond, None, [], None, {}])
             elif ty in ("jsx_opening_element", "jsx_self_closing_element"):  # <Avatar size={1}/> runs Avatar
                 e = c.child_by_field_name("name")
                 ln = c.start_point[0] + 1
@@ -1289,6 +1416,11 @@ def _nested_obj(inner, depth):
 
 
 def extract(path, data):
+    if path.endswith(sfc.EXTS):
+        src, name, setup = sfc.to_ts(path, data)
+        e = Ext(path, src)
+        e.sfc, e.hash = (name, setup), hashlib.sha1(data).hexdigest()[:10]
+        return sfc.finish(e, _TS.parse(src).root_node, name, setup)
     parser = _TS if path.endswith((".ts", ".mts", ".cts")) else _TSX
     tree = parser.parse(data)
     return Ext(path, data).run(tree.root_node)

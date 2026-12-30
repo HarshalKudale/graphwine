@@ -8,7 +8,7 @@ has, not how much of it is right. `bench/diff.py` lists the edges only one of th
 | rails-realworld-example-app a2ae4ff | 86 | 7 | 7 | 0 | 0.03 s | 0.5 s |
 | sidekiq db3a06e | 4,296 | 552 | 505 | 47 | 0.6 s | 2.7 s |
 | lobsters 3eef2f6, Rails | 6,029 | 637 | 610 | 27 | 1.0 s | 2.5 s |
-| mastodon aa68118, Rails with a React front end | 52,648 | 9,816 | 9,285 | 531 | 6.0 s | 34 s |
+| mastodon aa68118, Rails with a React front end | 52,789 | 9,809 | 9,309 | 500 | 6.0 s | 34 s |
 
 Not a blind run: the first comparison showed that mailer calls were missing and that a spec could see another spec's `let`; both are fixed in these numbers.
 Graphify also has edges that end at a class or an attribute, which graphwine does not keep as calls; those are left out of the table (1,444 in sidekiq).

@@ -7,6 +7,7 @@ It sits next to grep, not in place of it. Agents keep using their own grep or rg
 Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS, application events; composed annotations such as a custom `@AnonymousPostMapping`).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
+- Vue and Svelte: components with their markup, so child components and handlers are calls; `<script setup>` and options components, Pinia stores; Vue Router and React Router pages; Nuxt pages, server routes and auto-imports; SvelteKit pages, `load`, form actions and endpoints. A function returned by a composable is not linked where it is called, only the composable is. Pug templates are not read.
 - Python: FastAPI, Flask, Django and Django REST framework routes with their router, blueprint and `include()` prefixes; class-based views; Celery, RQ and Dramatiq tasks; click and typer commands, console scripts, signals, middleware and `__main__`. `Depends(...)` is followed like a call. SQLAlchemy, SQLModel, Django ORM, pymongo and raw SQL; Redis and Django's cache; requests, httpx and aiohttp; Kafka, RabbitMQ and boto3. pytest fixtures and Django tests.
 - Go: net/http, chi, gin, echo, gorilla/mux and fiber routes with their group, mount and middleware; interfaces matched by their methods, generics, closures; database/sql, sqlx, gorm and Redis; gRPC services, cobra commands, cron jobs.
 - Kotlin: Spring as in Java (Java and Kotlin files call each other), and Ktor routes with nested prefixes; top-level and extension functions, scope functions, inferred types; Exposed tables; JUnit and Kotest.
@@ -126,7 +127,7 @@ and graphwine used the fewest tokens, calls and time on every question: 141K tok
 
 See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
 
-See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP, `bench/ruby/README.md` for Ruby and `bench/rust/README.md` for Rust. There is no independent referee in those, only the two graphs set against each other.
+See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP, `bench/ruby/README.md` for Ruby, `bench/rust/README.md` for Rust and `bench/vue/README.md` for Vue and Svelte. There is no independent referee in those, only the two graphs set against each other.
 On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
 

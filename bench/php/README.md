@@ -16,3 +16,5 @@ The syntax and route files of these repos were looked at while writing the suppo
 What graphwine adds is mostly constructors, Eloquent scopes and relations, calls on objects whose type has to be inferred, events and jobs linked to
 the code that handles them, and test requests linked to the action behind the route, by URL or by route name. 64 of those edges, picked at random, were
 listed with their source lines and none looked wrong. That is a look by the author of the code, not a precision score.
+
+koel's row was measured before graphwine read Laravel front ends (`resources/`). With its Vue code included see `bench/vue/README.md`.

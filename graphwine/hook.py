@@ -149,7 +149,7 @@ def hook_run(kind):
     elif tool == "Read":
         from .cli import find_root
         fp = ti.get("file_path", "")
-        root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py", ".go", ".cs", ".php", ".rs", ".rb", ".rake")) else None
+        root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".py", ".go", ".cs", ".php", ".rs", ".rb", ".rake")) else None
         if root and not ti.get("offset"):
             c = _dash_c(root, cwd)
             _say("PostToolUse", f"graphwine (optional): `gw {c}ls {_q(os.path.basename(fp))} --callers` lists this file's functions with their callers.")

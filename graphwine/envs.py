@@ -25,7 +25,7 @@ ENV = {
 }
 CS_CONF = [r"(?:[cC]onfiguration|[cC]onfig|_config)\w*\[\s*" + Q, r"\.(?:GetSection|GetConnectionString)\(\s*" + Q,
            r"\.GetValue<[^>]*>\(\s*" + Q + DFLT]
-EXT = {".py": "py", ".ts": "js", ".tsx": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".mts": "js", ".cts": "js",
+EXT = {".py": "py", ".ts": "js", ".tsx": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".mts": "js", ".cts": "js", ".vue": "js", ".svelte": "js",
        ".rb": "rb", ".rake": "rb", ".php": "php", ".rs": "rs", ".go": "go", ".java": "java", ".kt": "java", ".kts": "java", ".cs": "cs"}
 HINT = {"py": ("env", "settings.", "decouple", "starlette.config"), "js": (".env",), "rb": ("ENV",), "php": ("env(", "_ENV", "_SERVER", "config("), "rs": ("env",),
         "go": ("env",), "java": ("getenv",), "cs": ("onfig", "GetEnvironmentVariable", "GetSection", "GetConnectionString", "GetValue")}

@@ -188,6 +188,7 @@ def discover(dirs):
     out = {}
     for d, lib in dirs:
         backend = any(os.path.exists(os.path.join(d, x)) for x in OTHER_ROOTS) or _dotnet(d)
+        laravel = os.path.exists(os.path.join(d, "artisan"))  # its resources/js is source; public/ holds what is built from it
         for base, subdirs, files in os.walk(d):
             if backend and base != d and "package.json" in files and _frontend(base):
                 subdirs[:] = []
@@ -197,7 +198,7 @@ def discover(dirs):
                 continue
             subdirs[:] = [s for s in subdirs if (s not in SKIP_DIRS or s == "bin" and os.path.basename(base) == "src") and not s.startswith(".")]
             migrations = re.search(r"[/\\](migrations|Migrations|alembic)([/\\]versions)?$", base) is not None  # generated history, not the app
-            web = re.search(r"[/\\](resources|webapp" + ("|static|assets|public" if backend else "") + r")([/\\]|$)", base[len(d):]) is not None
+            web = not (laravel and re.match(r"[/\\]resources([/\\]|$)", base[len(d):])) and re.search(r"[/\\](resources|webapp" + ("|static|assets|public" if backend else "") + r")([/\\]|$)", base[len(d):]) is not None
             if "vendor" in subdirs and (os.path.exists(os.path.join(base, "vendor", "modules.txt")) or "go.mod" in files):
                 subdirs.remove("vendor")
             if "vendor" in subdirs and ("composer.json" in files or os.path.exists(os.path.join(base, "vendor", "autoload.php"))):
@@ -682,7 +683,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                     params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
                     sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
                 self.nodes[key] = {
-                    "key": key, "name": f"{cls}.{shown}" if m["name"] != "<init>" else f"{cls}.<init>",
+                    "key": key, "name": shown if t.get("sfcfile") and shown == cls else f"{cls}.{shown}" if m["name"] != "<init>" else f"{cls}.<init>",
                     "short": shown, "kind": kind, "sub": sub, "sig": sig, "ret": m["ret"],
                     "params": m["params"], "file": m.get("gofile") or t["file"], "line": m["line"], "end": m["end"], "owner": fqn,
                     "pkg": t["pkg"], "doc": m["doc"], "label": label, "hash": m["hash"], "loc": m["loc"],
@@ -997,7 +998,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         self.ts_names = defaultdict(list)
         for (nm, _), ks in names.items():
             for k in ks:
-                if self.nodes[k]["t"].get("lang") == "ts" and nm != "<module>" and not nm.startswith("<"):
+                if self.nodes[k]["t"].get("lang") == "ts" and nm != "<module>" and not nm.startswith("<") and not self.nodes[k]["t"].get("sfcown"):
                     self.ts_names[nm].append(k)
         for key, n in list(self.nodes.items()):
             m, t = n["m"], n["t"]
@@ -1034,6 +1035,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                                 self.resolve_one(key, t, m, lit, args[i], -1, line, cond, None, names, [], via=hk)
         if self.has_ts:
             self.ts_wrappers()
+            self.ts_refs()
         self.py_extra_edges()
         self.go_extra_edges()
         self.kt_extra_edges()
@@ -1091,7 +1093,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                 return done
         tsx = t.get("lang") == "ts"
         self._opts = opts or {}
-        if tsx and not is_test and name != "<init>" and self.ts_ext(key, t, m, name, r, argc, line, cond, a0, args, raw, opts or {}):
+        if tsx and not is_test and name != "<init>" and not (r == ["this"] and self.lookup(t["fqn"], name, argc)) and self.ts_ext(key, t, m, name, r, argc, line, cond, a0, args, raw, opts or {}):
             return True
         if name == "uri" and r[0] == "call" and not is_test and not tsx:
             chain, base = self.chain_names(r)
