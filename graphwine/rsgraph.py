@@ -101,7 +101,7 @@ class RsMixin:
                     tq = self.rs_named(tr, f)
                     t["implements"].append(tq[0] + (tr[tr.index("<"):] if "<" in tr else "") if tq else tr)
                 for m in ms:
-                    while any(x["sk"] == m["sk"] for x in t["methods"]):
+                    while any(x is not m and x["sk"] == m["sk"] for x in t["methods"]):
                         m["sk"] += "~"
                     t["methods"].append(m)
                 for k, (ty, v, ln) in consts.items():
@@ -174,7 +174,7 @@ class RsMixin:
         elif kind == "fn":
             hit = self.rsfns.get((f["package"], nm))
         else:
-            hit = self.rsmods.get(f["package"] + "." + nm)
+            hit = self.rsmods.get(f["package"] + "." + nm) or (f if nm in f["inl"] else None)  # mod fake { .. } is read as part of its file
         if hit:
             return hit
         al = f.get("aliases", {}).get(nm)
@@ -288,6 +288,8 @@ class RsMixin:
             return recv or (o["fqn"], None)
         b = re.sub(r"<.*", "", r)
         a = type_args(r)
+        if b == "Tup":
+            return re.sub(r"\bSelf\b", o["fqn"], r), o
         if o["kind"] != "file" or hm.get("rsfile"):  # resolve where it was written
             q = self.rs_class(b, o, hm)
             if q and not a:
@@ -386,6 +388,10 @@ class RsMixin:
             if r[1][0] == "tup":
                 return go(r[1][1][r[2]]) if r[2] < len(r[1][1]) else (None, None)
             tt, c = go(r[1])
+            if tt and tt.startswith("Tup<"):
+                a = type_args(tt)
+                q = self.rs_class(a[r[2]], c or ctx) if r[2] < len(a) and a[r[2]] != "_" else None
+                return (q, None) if q and "<" not in a[r[2]] else (a[r[2]], c) if r[2] < len(a) and a[r[2]] != "_" else (None, None)
             fq = self.rs_class(tt, c or ctx) if tt else None
             ty = self.types[fq]["fields"].get(str(r[2])) if fq else None
             if ty:

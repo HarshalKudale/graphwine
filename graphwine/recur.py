@@ -185,7 +185,9 @@ def analyze(nodes, edges, read):
     member = {k: grp for grp in groups for k in grp}
     selfs = {e["src"] for e in edges if e["src"] == e["dst"] and e["kind"] in KINDS
              and nodes.get(e["src"], {}).get("kind") in ("fn", "entry")}
-    rec = {}
+    rec, by_src = {}, defaultdict(list)
+    for e in edges:
+        by_src[e["src"]].append(e)
     for k in selfs | set(member):
         n = nodes.get(k)
         if not n or not n.get("file"):
@@ -195,13 +197,13 @@ def analyze(nodes, edges, read):
         lines = read(n["file"]) or []
         # call sites in this function's own file; a dispatch edge's line is the override's
         # declaration in another file, so it is never a site here
-        sites = sorted({ln for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] == "call"
+        sites = sorted({ln for e in by_src[k] if e["dst"] in inside and e["kind"] == "call"
                         for ln in (e.get("lines") or [e["line"]]) if ln and 0 < ln <= len(lines)})
-        targets = {e["dst"]: e for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] in KINDS}
+        targets = {e["dst"]: e for e in by_src[k] if e["dst"] in inside and e["kind"] in KINDS}
         body = "\n".join(lines[n["line"] - 1:n["end"]])
         info = {"kind": "", "sites": sites}
         if len(grp) > 1:
-            info["cycle"] = _cycle(k, grp, edges)
+            info["cycle"] = _cycle(k, grp, by_src)
         loopvars = set()
         for rx in _LOOPVAR:
             for m in rx.finditer(body):
@@ -311,13 +313,14 @@ def _fixed_stops(body, lines, ln, start, pairs, cls):
     return False
 
 
-def _cycle(k, grp, edges):
+def _cycle(k, grp, by_src):
     """One loop through the group starting at k, as keys."""
     inside = set(grp)
     nxt = defaultdict(list)
-    for e in edges:
-        if e["src"] in inside and e["dst"] in inside and e["src"] != e["dst"] and e["kind"] in KINDS:
-            nxt[e["src"]].append(e["dst"])
+    for x in grp:
+        for e in by_src[x]:
+            if e["dst"] in inside and e["dst"] != x and e["kind"] in KINDS:
+                nxt[x].append(e["dst"])
     path, seen, x = [k], {k}, k
     while True:
         ys = nxt[x]

@@ -7,7 +7,7 @@ the counts say how much each tool has, not how much of it is right. `bench/diff.
 |---|---|---|---|---|---|---|
 | launchbadge/realworld-axum-sqlx f1b2565 | 44 | 28 | 28 | 0 | 0.04 s | 0.5 s |
 | tokio-rs/mini-redis 3d93b42 | 215 | 89 | 78 | 11 | 0.08 s | 0.6 s |
-| atuinsh/atuin eff017f, 1,170 files | 44,469 | 31,129 | 28,397 | 2,692 | 9.3 s | 27 s |
+| atuinsh/atuin eff017f, 1,170 files | 44,975 | 31,129 | 28,624 | 2,465 | 9.3 s | 27 s |
 
 Not a blind run: the first comparison found bugs, and the numbers are from after fixing them. The first run gave mini-redis 68, because the crate's name
 was not found in its `Cargo.toml`, and atuin 43,827.

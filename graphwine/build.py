@@ -1814,11 +1814,12 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
             return {"cache": "Redis cache operation", "http": "call to another service over HTTP", "queue": "message sent to a queue",
                     "llm": "call to a language model"}.get(n["sub"], "external")
         parts = []
+        calls_out = sorted(out[k], key=lambda e: (e["line"] or 0, e["dst"]))  # the same words on every run
         if n["doc"]:
             parts.append(n["doc"].rstrip("."))
         if n["kind"] == "entry":
             parts.append("handles " + n["label"])
-        db = [e for e in out[k] if e["kind"] == "db"]
+        db = [e for e in calls_out if e["kind"] == "db"]
         if db:
             verbs = defaultdict(list)
             for e in db:
@@ -1828,7 +1829,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                 else:
                     verbs[(spring.db_verb(d["name"].split(".")[-1]), "db")].append(d["name"])
             parts.append("; ".join(f"{v} {st} {', '.join(sorted(set(x))[:8])}" + (" …" if len(set(x)) > 8 else "") for (v, st), x in verbs.items()))
-        for e in out[k]:
+        for e in calls_out:
             if e["kind"] in ("http", "queue"):
                 parts.append("calls " + self.nodes[e["dst"]]["label"])
         if not db and not n["doc"]:
@@ -1844,7 +1845,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         if n["throws"]:
             parts.append("throws " + ", ".join(n["throws"][:2]))
         if n["sub"] == "abstract":
-            impls = [self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] == "dispatch"]
+            impls = sorted(self.nodes[e["dst"]]["name"] for e in out[k] if e["kind"] == "dispatch")
             parts.append("interface; impl " + (", ".join(impls[:2]) if impls else "none in service"))
         s = "; ".join(p for p in parts if p)
         return s[:400]

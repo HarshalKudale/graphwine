@@ -14,6 +14,7 @@ FILES = {
     "src/lib.rs": '''pub mod api;
 mod store;
 pub mod util;
+mod pair;
 pub use store::{Order, Store};
 ''',
     "src/main.rs": '''use my_shop::{api, Store};
@@ -101,6 +102,10 @@ mod tests {
     "src/util.rs": '''pub fn slug(s: &str) -> String { s.to_lowercase() }
 pub trait Loud { fn loud(&self); }
 impl<T> Loud for Vec<T> { fn loud(&self) {} }
+pub(crate) mod fake {
+    pub struct Clock;
+    impl Clock { pub fn tick() {} }
+}
 ''',
     "tests/shop.rs": '''#[path = "common/kit.rs"]
 mod kit;
@@ -108,6 +113,29 @@ use my_shop::Store;
 
 #[test]
 fn wipes() { kit::block_on(Store::new().wipe()); }
+''',
+    "src/pair.rs": '''use crate::store::{Line, Order, Store};
+use crate::util::fake::Clock;
+
+pub struct Pool;
+impl Pool {
+    fn open() -> Result<(Self, Vec<(Line, i64)>), Error> { todo!() }
+    fn close(&self) {}
+}
+async fn serve() -> (Store, tempfile::TempDir) { todo!() }
+
+async fn both() {
+    let (mut store, _dir) = serve().await;
+    store.wipe().await;
+    let (pool, rows) = Pool::open().unwrap();
+    pool.close();
+    for (line, n) in rows {
+        line.weight();
+    }
+    let pair = serve().await;
+    pair.0.find(2);
+    Clock::tick();
+}
 ''',
     "tests/common/kit.rs": "pub fn block_on<F>(f: F) {}\n",
     "target/debug/gen.rs": "fn generated() {}\n",
@@ -162,6 +190,11 @@ class RustTest(unittest.TestCase):
         self.assertIn("orders", run(self.root, "trace", "DELETE /api/orders/{id}"))
         self.assertNotIn("quiet", run(self.root, "callers", "slug"))  # a parameter named like a function
         self.assertNotIn("gen.rs", run(self.root, "find", "generated"))
+
+    def test_tuples_and_inline_modules(self):
+        out = run(self.root, "callees", "both")
+        for name in ("Store.wipe", "Pool.open", "Pool.close", "Line.weight", "Store.find", "Clock.tick"):
+            self.assertIn(name, out)
 
     def test_tests(self):
         out = run(self.root, "tests", "Store.find")

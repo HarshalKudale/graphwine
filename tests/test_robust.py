@@ -50,6 +50,24 @@ class Robust(unittest.TestCase):
         if hasattr(os, "getuid") and os.getuid():  # Windows and root read it anyway
             self.assertIn("C.java", run(self.root, "stats"))
 
+    def test_same_index_on_every_run(self):
+        """Sets are ordered by a per-process seed; none of that may reach the index."""
+        import sqlite3
+        write(self.root, "", {"src/a/Shape.java": "package a; interface Shape { int area(); }",
+                              **{f"src/a/S{i}.java": f"package a; class S{i} implements Shape {{ public int area() {{ return {i}; }} }}" for i in range(9)}})
+        seen = set()
+        for seed in "0123":
+            env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONPATH=HERE)
+            subprocess.run([sys.executable, "-m", "graphwine", "index", "."], cwd=self.root, capture_output=True, env=env, check=True)
+            db = os.path.join(self.root, ".graphwine", "graph.db")
+            con = sqlite3.connect(db)
+            seen.add(repr(con.execute("select key, id, summary from nodes order by key").fetchall()))
+            con.close()
+            for f in os.listdir(os.path.dirname(db)):
+                if f.startswith("graph.db"):
+                    os.remove(os.path.join(os.path.dirname(db), f))
+        self.assertEqual(len(seen), 1)
+
     def test_very_deep_expressions(self):
         chain = "x" + ".y()" * 3000
         write(self.root, "", {"src/a/D.java": "package a; class D { void d() { " + chain + "; } }",

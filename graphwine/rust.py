@@ -62,6 +62,8 @@ def rtype(s, keep=False):
             s = s.split("+")[0].strip()
         if s == s0:
             break
+    if s.startswith("(") and s.endswith(")") and "\1" not in s and len(split_args(s[1:-1])) > 1:  # (Client, State): each part keeps its type
+        return "Tup<" + ", ".join(rtype(a) or "_" for a in split_args(s[1:-1])) + ">"
     if s.startswith("(") or "\1" in s or s in ("_", "!", ""):
         return ""
     m = re.match(r"([\w:]+?)(?:::)?<(.*)>$", s)
@@ -460,7 +462,7 @@ class Ext:
     def __init__(self, path):
         self.path, self.nroute, self.nvar, self.nmac = path, 0, 0, 0
         self.keep = []   # trees of re-parsed macros: a node dies with its tree
-        self.out = {"path": path, "kt": True, "rs": True, "package": "", "imports": [], "static_imports": [], "types": [], "uses": [], "impls": [], "mods": []}
+        self.out = {"path": path, "kt": True, "rs": True, "package": "", "imports": [], "static_imports": [], "types": [], "uses": [], "impls": [], "mods": [], "inl": []}
         self.file = self.main = self.new_type("", "file", 1, 1)
 
     @staticmethod
@@ -535,6 +537,7 @@ class Ext:
                 self.file["intest"] = True
                 self.out["types"].append(self.file)
             n0 = len(self.out["uses"])
+            self.out["inl"].append(nm)
             self.items(b)
             for u in self.out["uses"][n0:]:  # an inline module is read as part of its file
                 if u[0][:1] == ["super"]:
