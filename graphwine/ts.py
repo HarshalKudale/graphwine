@@ -1053,6 +1053,21 @@ class _Body:
                         op["_req"] = sorted(set(req))
                     self.calls.append([name, r, argc, (at or c).start_point[0] + 1, cond, _arg0(args), _args(args), a0t,
                                        op])
+            elif ty in ("jsx_opening_element", "jsx_self_closing_element"):  # <Avatar size={1}/> runs Avatar
+                e = c.child_by_field_name("name")
+                ln = c.start_point[0] + 1
+                if e is not None and e.type == "member_expression":
+                    self.calls.append([_t(e.child_by_field_name("property")), rx(e.child_by_field_name("object")), 1, ln, cond, None, [], None, {}])
+                elif e is not None and _t(e)[:1].isupper():
+                    self.calls.append([_t(e), ["none"], 1, ln, cond, None, [], None, {}])
+                for a in c.named_children:
+                    v = a.named_children[-1] if a.type == "jsx_attribute" and len(a.named_children) > 1 else None
+                    v = v.named_children[0] if v is not None and v.type == "jsx_expression" and v.named_children else None
+                    if v is not None and re.match(r"on[A-Z]", _t(a)):  # onClick={save}, onClick={this.save}
+                        if v.type == "identifier" and _t(v) not in self.locals:
+                            self.calls.append([_t(v), ["none"], 0, v.start_point[0] + 1, 1, None, [], None, {}])
+                        elif v.type == "member_expression" and v.child_by_field_name("object").type == "this":
+                            self.calls.append([_t(v.child_by_field_name("property")), ["this"], 0, v.start_point[0] + 1, 1, None, [], None, {}])
             elif ty == "new_expression":
                 args = c.child_by_field_name("arguments")
                 tn = _t(c.child_by_field_name("constructor"))

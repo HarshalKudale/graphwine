@@ -895,6 +895,9 @@ class TSMixin:
         """Calls from TS/JS code once externals are ruled out. Returns True when linked."""
         if r[0] == "none":
             hits = self.ts_bare(t, name, argc)
+            if not hits and name[:1].isupper():  # <Page/> where Page is a class component
+                fq = self.resolve_type(name, t)
+                hits = self.lookup(fq, "render", 0) if fq and self.types[fq]["kind"] != "module" else []
             return self.ts_link(key, hits, line, cond, raw) if hits else False
         tt, c2 = self.typeof(r, t, m)
         fq = None
