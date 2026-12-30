@@ -103,6 +103,13 @@ class Robust(unittest.TestCase):
         r = gw(self.root, "changed", "no-such-ref")
         self.assertEqual(r.returncode, 2)
         json.loads(run(self.root, "--json", "changed"))
+        link = self.root + "-link"
+        try:
+            os.symlink(self.root, link, target_is_directory=True)
+        except OSError:  # Windows without the right to make links
+            return
+        self.addCleanup(os.remove, link)
+        self.assertIn("N.fresh", run(link, "changed"))  # git answers with the real path
 
 
 if __name__ == "__main__":

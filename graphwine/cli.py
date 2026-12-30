@@ -1471,18 +1471,19 @@ def cmd_changed(args):
         if r.returncode:  # a wrong ref or no repository: never let that read as "nothing changed"
             fail(f"git {a[0]} failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[0])
         return r.stdout
-    top = git("rev-parse", "--show-toplevel").strip()
+    # git names the real folder; the index may have been opened through a link, or a short name on Windows
+    top, base = os.path.realpath(git("rev-parse", "--show-toplevel").strip()), os.path.realpath(g.root)
     diff = git("diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0", rng, "--", *look.CODE_GLOBS)
     hunks = defaultdict(list)
     if ".." not in rng:  # compared with the working tree: files git doesn't track yet are new code too
         for p in git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", *look.CODE_GLOBS).split("\0"):
             if p:
-                hunks[relpath(os.path.join(top, p), g.root)].append((1, 1 << 30))
+                hunks[relpath(os.path.join(top, p), base)].append((1, 1 << 30))
     cur = None
     for ln in diff.splitlines():
         if ln.startswith("+++ "):
             p = ln[4:].strip().strip('"')
-            cur = relpath(os.path.join(top, p[2:]), g.root) if p != "/dev/null" else None
+            cur = relpath(os.path.join(top, p[2:]), base) if p != "/dev/null" else None
         elif ln.startswith("@@") and cur:
             m = re.search(r"\+(\d+)(?:,(\d+))?", ln)
             s, c = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
