@@ -7,6 +7,7 @@ It sits next to grep, not in place of it. Agents keep using their own grep or rg
 Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS, application events; composed annotations such as a custom `@AnonymousPostMapping`).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
+- Python: FastAPI, Flask, Django and Django REST framework routes with their router, blueprint and `include()` prefixes; class-based views; Celery, RQ and Dramatiq tasks; click and typer commands, console scripts, signals, middleware and `__main__`. `Depends(...)` is followed like a call. SQLAlchemy, SQLModel, Django ORM, pymongo and raw SQL; Redis and Django's cache; requests, httpx and aiohttp; Kafka, RabbitMQ and boto3. pytest fixtures and Django tests.
 
 ## Install and set up a repo
 
@@ -36,7 +37,7 @@ pip installs `gw` into a scripts folder and warns when that folder is not on PAT
 Check with `gw --version`.
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
-- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
+- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
 - indexes each one into `<service>/.graphwine/`, which git-ignores itself,
 - writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
 - adds the Claude Code hint hooks to `.claude/settings.local.json` (your own file, kept out of git),
@@ -72,6 +73,8 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
     gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callers CLASS          who uses a class: calls to its methods, queries, new objects, subclasses (impact and tests take a class too)
+    gw importers FILE|CLASS   files that import a file, module or class
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls; trace goes on into the repo's other services over HTTP (--local stays)
     gw impact FN              entry points, paths and tests a change touches, with the command that runs those tests
     gw path A B               shortest call path
@@ -115,6 +118,8 @@ The fixes made there (paths, several services, composed route annotations, Sprin
 See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
-Known gaps: Python is not supported yet; `gw type`, `gw field` and `gw config` are Java only; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
+See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
+
+Known gaps: `gw config` reads Spring config only, so not Django settings or environment variables; Python has no type checker behind it, so a call on an object whose type graphwine can't tell from annotations, constructors or imports is left out (or marked `?` when only one method has that name), and migrations are skipped; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
 In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.
