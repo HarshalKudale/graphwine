@@ -41,3 +41,4 @@ The agents found true things this key had missed. Checked in the source:
 - **G2** the auth middleware also writes `users.last_login_at` (api/middleware.go:78, :185) and `api_keys.last_used_at` (:79) before the handler.
 - **K2** `playlistStore.update` calls the same method as `this.byId` (stores/playlistStore.ts:166).
 - **A2** a first run also writes the key file and the host id (meta.db) if they are missing.
+- **R1** a one-off migration also enqueues it: db/post_migrate/20190519130537_remove_boosts_widening_audience.rb:19 (`push_bulk`). All three tools found it.

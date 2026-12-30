@@ -80,6 +80,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
     gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callers FN --code      the same with the callers' source; gw trace takes it too and shows what writes first
     gw callers CLASS          who uses a class: calls to its methods, queries, new objects, subclasses (impact and tests take a class too)
     gw importers FILE|CLASS   files that import a file, module or class
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls; trace goes on into the repo's other services over HTTP (--local stays)
@@ -128,6 +129,8 @@ and graphwine used the fewest tokens, calls and time on every question: 141K tok
 See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
 
 See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP, `bench/ruby/README.md` for Ruby, `bench/rust/README.md` for Rust and `bench/vue/README.md` for Vue and Svelte. There is no independent referee in those, only the two graphs set against each other.
+
+See `bench/agents/README.md` for agents on Go, C#, Ruby, PHP, Rust and Vue. Every tool answered every question. On four new questions graphwine used 13% fewer tokens than Graphify and 16% fewer than grep (one run each, so a sign and not proof); the round before that was a tie with Graphify.
 On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
 
