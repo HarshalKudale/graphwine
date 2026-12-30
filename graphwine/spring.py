@@ -118,6 +118,11 @@ def is_mapstruct(t):
 
 def db_verb(name):
     name = name.lstrip("$")
+    if name in ("add", "aadd", "asave", "adelete", "acreate", "get_or_create", "update_or_create", "bulk_create", "bulk_update"):
+        return "writes"
+    if name in ("filter", "exclude", "all", "values", "values_list", "annotate", "order_by", "last", "latest", "earliest", "in_bulk", "only",
+                "aget", "afirst", "scalar", "get_or_404", "first_or_404", "raw", "refresh_from_db", "paginate"):
+        return "reads"
     if re.search(r"And(Update|Delete|Remove|Replace)$", name) or re.match(r"^(destroy|bulk|increment|decrement|truncate|restore|"
                                                                             r"replace|executeRaw|softDelete|softRemove|del$|set$|values$|connectOrCreate)", name):
         return "writes"

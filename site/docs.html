@@ -103,7 +103,8 @@ gw skill install</pre><button class="btn copy" type="button" data-copy="d1">Copy
         <tr><td><code>gw node FN</code></td><td>Signature, does, takes, returns, throws, callers, calls, entry points.</td></tr>
         <tr><td><code>gw src FN [FN ...]</code></td><td>Just those functions' source (an interface method brings its implementations).</td></tr>
         <tr><td><code>gw ls CLASS|FILE</code></td><td>Methods of a class or file (<code>--public</code> <code>--fields</code> <code>--callers</code>).</td></tr>
-        <tr><td><code>gw callers FN -d 3</code></td><td>Callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP.</td></tr>
+        <tr><td><code>gw callers FN -d 3</code></td><td>Callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP. For a class: who uses it.</td></tr>
+        <tr><td><code>gw importers FILE|CLASS</code></td><td>Files that import a file, module or class.</td></tr>
         <tr><td><code>gw callees FN</code><br><code>gw trace FN</code></td><td>Down to database, HTTP, queue and cache calls. Trace goes on into the repo's other services over HTTP (<code>--local</code> stays).</td></tr>
         <tr><td><code>gw impact FN</code></td><td>Entry points, paths and tests a change touches, with the command that runs those tests.</td></tr>
         <tr><td><code>gw path A B</code></td><td>Shortest call path.</td></tr>

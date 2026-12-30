@@ -145,6 +145,26 @@ def db_table(name):
     return name[:1].upper() + name[1:] if name else name
 
 
+def sql_op(sql):
+    """(table, verb) of a statement: what it does after its WITH clauses."""
+    s = re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql, flags=re.S)
+    v = s.split()[0].lower()
+    if v == "with":
+        ctes = {x.lower() for x in re.findall(r"(?:\bwith(?:\s+recursive)?|,)\s+([\w\"]+)\s*(?:\([^)]*\)\s*)?as\s+(?:not\s+materialized\s+|materialized\s+)?\(", s, re.I)}
+        d, flat = 0, ""
+        for ch in s:
+            d += (ch == "(") - (ch == ")")
+            flat += ch if d == 0 else " "
+        m = re.search(r"\b(select|insert|update|delete)\b", flat, re.I)
+        v = m.group(1).lower() if m else "select"
+        body = flat[m.start():] if m else s
+        t = sql_table(body)
+        if t.lower() in ctes or t == "sql":
+            t = next((x for x in re.findall(r"\b(?:from|into|update|join)\s+[\"`]?([\w.]+)", s, re.I) if x.lower() not in ctes), t)
+        return t, v
+    return sql_table(s), v
+
+
 def sql_table(sql):
     m = re.search(r"\b(?:from|into|update|join)\s+[\"`]?([\w.]+)", sql, re.I)
     return m.group(1) if m else "sql"

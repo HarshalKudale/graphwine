@@ -12,6 +12,14 @@ It sits next to grep, not in place of it. Agents keep using their own grep or rg
 Status: demo. Languages:
 - Java and Spring Boot (Spring Data, MyBatis, Redis, RestTemplate, WebClient, Feign, Kafka, Rabbit, JMS, application events; composed annotations such as a custom `@AnonymousPostMapping`).
 - TypeScript and JavaScript: NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks, MCP tools; Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService; Bull, Kafka, RabbitMQ and event emitters.
+- Vue and Svelte: components with their markup, so child components and handlers are calls; `<script setup>` and options components, Pinia stores; Vue Router and React Router pages; Nuxt pages, server routes and auto-imports; SvelteKit pages, `load`, form actions and endpoints. A function returned by a composable is not linked where it is called, only the composable is. Pug templates are not read.
+- Python: FastAPI, Flask, Django and Django REST framework routes with their router, blueprint and `include()` prefixes; class-based views; Celery, RQ and Dramatiq tasks; click and typer commands, console scripts, signals, middleware and `__main__`. `Depends(...)` is followed like a call. SQLAlchemy, SQLModel, Django ORM, pymongo and raw SQL; Redis and Django's cache; requests, httpx and aiohttp; Kafka, RabbitMQ and boto3. pytest fixtures and Django tests.
+- Go: net/http, chi, gin, echo, gorilla/mux and fiber routes with their group, mount and middleware; interfaces matched by their methods, generics, closures; database/sql, sqlx, gorm and Redis; gRPC services, cobra commands, cron jobs.
+- Kotlin: Spring as in Java (Java and Kotlin files call each other), and Ktor routes with nested prefixes; top-level and extension functions, scope functions, inferred types; Exposed tables; JUnit and Kotest.
+- C#: ASP.NET controllers, minimal APIs with `MapGroup` prefixes, Razor Pages, SignalR hubs, hosted services, Azure functions; MediatR and MassTransit messages linked to their handlers; EF Core, Dapper, HttpClient; partial classes, LINQ, extension methods; xUnit, NUnit and MSTest. `.razor` and `.cshtml` markup is not read.
+- PHP: Laravel routes with their groups, prefixes, resources and named routes; Eloquent models, relations, scopes and builders; jobs, events, listeners, form requests, commands and facades; Symfony route attributes, commands, messages and events; Doctrine; PHPUnit and Pest files run through `php artisan test`. Blade and Twig templates are not read.
+- Rust: crates and workspaces, re-exports, `impl` blocks, traits, trait bounds and extension traits; types read through `Arc`, `Mutex`, `Option`, `Result` and extractors; axum routers with nesting, actix-web and Rocket route attributes and scopes, tonic services; sqlx queries; `cargo test` commands. Code that a macro generates is not seen.
+- Ruby: Rails routes (namespaces, nested and singular resources, concerns, `draw`), `before_action`, associations, scopes, model callbacks, concerns, `delegate`, jobs, mailers and rake tasks; Sidekiq; Sinatra; RSpec and Minitest, with tests linked to the routes they request. Ruby declares no types, so what a call is made on is worked out from assignments, associations and names; calls that rest on a name are marked `?`. ERB and Haml templates are not read.
 
 ## Install and set up a repo
 
@@ -41,7 +49,7 @@ pip installs `gw` into a scripts folder and warns when that folder is not on PAT
 Check with `gw --version`.
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
-- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries) and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
+- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries), Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies), Go and Rust programs, PHP apps (Laravel, Symfony, Slim), Ruby apps (Rails, Sinatra, Hanami, Grape), .NET solutions with a web or worker project, and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
 - indexes each one into `<service>/.graphwine/`, which git-ignores itself,
 - writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
 - adds the Claude Code hint hooks to `.claude/settings.local.json` (your own file, kept out of git),
@@ -64,7 +72,8 @@ If `gw` is not on PATH, use `python3 -m graphwine` in its place for steps 1 and 
 ## How the index stays current
 
 Every gw command checks each source file's size and modification time and re-parses only the files that changed, then relinks the graph from the cached per-file results (about 0.1 s when nothing changed, under a second for a few changed files on a 1,000-file service). So the index always matches the working tree you have checked out: two people, or two branches, each get the graph of their own code.
-The git hooks only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same incremental refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit, so a hook there would only slow commits down.
+In Claude Code, the edit hook starts that work as soon as a file is edited, in the background, so it is usually done before the next question (on a 5,800-file C# repo the wait after an edit goes from about 10 s to 1 s). Only one refresh runs at a time: a question joins one that is up to date, and one that a newer edit has overtaken gives way. Run `gw setup` again to add it to an existing install.
+The git hooks also only move that work earlier: after a pull, merge, rebase or branch switch, when many files change at once, they run the same incremental refresh in the background so the next question is fast. There is no pre-commit hook on purpose: a commit doesn't change the working tree, the index is not committed, and the next gw call already sees every edit, so a hook there would only slow commits down.
 
 ## Commands
 
@@ -72,11 +81,15 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw type CLASS             a class's fields (line, column), table, mappers, look-alike DTOs, APIs that take or return it
     gw field CLASS.f          every read and write of a field through getters, setters, records and builders, with code
     gw sites FN               every place to edit when FN changes: interface, implementations, call sites with code, tests
-    gw config [key]           Spring config keys the code reads: value per profile file, reading functions, endpoints
+    gw config [key]           settings the code reads (env vars, Spring, Django, Laravel, .NET): what sets them, readers, endpoints; secrets stay hidden
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
-    gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callers FN             callers, on up to the entry points when that is short (-d N sets how far), with where each route or schedule is written;
+                              plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callers FN --code      the same with the direct callers' source (around the call in a long one); gw trace takes it too and shows what writes first
+    gw callers CLASS          who uses a class: calls to its methods, queries, new objects, subclasses (impact and tests take a class too)
+    gw importers FILE|CLASS   files that import a file, module or class
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls; trace goes on into the repo's other services over HTTP (--local stays)
     gw impact FN              entry points, paths and tests a change touches, with the command that runs those tests
     gw path A B               shortest call path
@@ -120,6 +133,16 @@ The fixes made there (paths, several services, composed route annotations, Sprin
 See `bench/ts/README.md` for TypeScript. On the ghostfolio API (NestJS, 14 questions, two runs each), every graphwine answer was correct,
 and graphwine used the fewest tokens, calls and time on every question: 141K tokens and 60 calls in total, against 214K and 95 for Graphify and 268K and 122 for grep.
 
-Known gaps: Python is not supported yet; `gw type`, `gw field` and `gw config` are Java only; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
+See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
+
+See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP, `bench/ruby/README.md` for Ruby, `bench/rust/README.md` for Rust and `bench/vue/README.md` for Vue and Svelte. There is no independent referee in those, only the two graphs set against each other.
+
+See `bench/speed.md` for speed and size on ten projects, one per language, and `bench/speed.py` to run it on your own.
+
+See `bench/agents/README.md` for agents on Go, C#, Ruby, PHP, Rust and Vue. Every tool answered every question. On four new questions, two runs each, graphwine was level with Graphify (8% fewer tokens in total, cheaper in 4 of 8 runs) and used 12% fewer than grep. These questions need more reading of code than the Java and TypeScript ones, where the lead was large.
+On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
+On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
+
+Known gaps: `gw config` sees a setting only when its name is written out where it is read, and does not hide secrets in Spring config files; Python has no type checker behind it, so a call on an object whose type graphwine can't tell from annotations, constructors or imports is left out (or marked `?` when only one method has that name), and migrations are skipped; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
 In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.

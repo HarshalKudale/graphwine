@@ -54,7 +54,7 @@
         <a class="btn primary" href="#start">Set up a repo</a>
         <a class="btn" href="demo/mall-admin.html">Open a live map</a>
       </div>
-      <p class="small">Python 3.9+ and git. Java and Spring Boot, TypeScript and JavaScript. Runs on your machine; the index lives in <code>.graphwine/</code> next to each service.</p>
+      <p class="small">Python 3.9+ and git. Java, Kotlin, C#, Go, PHP, Python, Ruby, Rust, TypeScript, JavaScript, Vue and Svelte. Runs on your machine; the index lives in <code>.graphwine/</code> next to each service.</p>
     </div>
     <div class="term wrapped" role="group" aria-label="Example: gw impact">
       <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div>
@@ -323,8 +323,39 @@ not tracked here: the name in strings, SQL and config. For those: grep -rnw -e s
         <h3>TypeScript and JavaScript</h3>
         <p>NestJS, Express and Fastify routes, Bull jobs, event listeners, startup hooks and MCP tools. Prisma, TypeORM, Mongoose, Sequelize, Knex and raw SQL; Redis and cache-manager; fetch, axios, got and HttpService. Nx, pnpm and Turbo workspaces.</p>
       </div>
+      <div class="card">
+        <h3>Python</h3>
+        <p>FastAPI, Flask, Django and Django REST framework routes, <code>Depends</code>, class-based views, Celery tasks, click and typer commands, signals and middleware. SQLAlchemy, SQLModel, Django ORM, pymongo and raw SQL; Redis; requests, httpx and aiohttp.</p>
+      </div>
+      <div class="card">
+        <h3>Go</h3>
+        <p>net/http, chi, gin, echo, gorilla/mux and fiber routes with groups and middleware. Interfaces matched by their methods, generics and closures. database/sql, sqlx, gorm and Redis; gRPC, cobra commands and cron jobs.</p>
+      </div>
+      <div class="card">
+        <h3>Kotlin</h3>
+        <p>Spring as in Java, with calls between Java and Kotlin files. Ktor routes with nested prefixes, extension and top-level functions, scope functions and inferred types. Exposed tables, JUnit and Kotest.</p>
+      </div>
+      <div class="card">
+        <h3>C#</h3>
+        <p>ASP.NET controllers, minimal APIs, Razor Pages, SignalR and hosted services. MediatR and MassTransit messages linked to their handlers. EF Core, Dapper and HttpClient; partial classes, LINQ and extension methods.</p>
+      </div>
+      <div class="card">
+        <h3>PHP</h3>
+        <p>Laravel route groups, resources and named routes; Eloquent relations, scopes and builders; jobs, events, listeners and form requests. Symfony route attributes, commands and messages; Doctrine. PHPUnit tests linked to the routes they call.</p>
+      </div>
+      <div class="card">
+        <h3>Vue and Svelte</h3>
+        <p>Markup and script read together, so child components and handlers are calls. Pinia stores, Vue Router and React Router pages, Nuxt auto-imports and server routes, SvelteKit loads, form actions and endpoints.</p>
+      </div>
+      <div class="card">
+        <h3>Ruby</h3>
+        <p>Rails routes, filters, associations, scopes, model callbacks, concerns, jobs and mailers; Sidekiq, Sinatra and rake tasks. RSpec and Minitest tests linked to the routes they request.</p>
+      </div>
+      <div class="card">
+        <h3>Rust</h3>
+        <p>Crates and workspaces, re-exports, traits, trait bounds and extension traits; types read through <code>Arc</code>, <code>Option</code> and <code>Result</code>. axum routers with nesting, actix-web and Rocket routes, tonic services, sqlx queries.</p>
+      </div>
     </div>
-    <p class="small" style="margin-top:16px">Python is not supported yet.</p>
   </div>
 </section>
 
@@ -371,8 +402,8 @@ done. Try: gw apis</pre></div>
     <p class="kicker">Known gaps</p>
     <h2>What it doesn't do yet</h2>
     <ul class="gaps">
-      <li>Python is not supported.</li>
-      <li><code>gw type</code>, <code>gw field</code> and <code>gw config</code> are Java only.</li>
+      <li><code>gw config</code> sees a setting only when its name is written out where it is read.</li>
+      <li>Razor and Blazor markup (<code>.cshtml</code>, <code>.razor</code>), Blade, Twig, ERB and Haml templates are not read.</li>
       <li>Direct field access (<code>this.name = x</code>) and Spring EL bean references such as <code>@el.check</code> are not tracked.</li>
       <li>Writes made by reflection are flagged, not resolved.</li>
       <li>Recursion bounds and costs are read from the code's shape, so they are estimates.</li>

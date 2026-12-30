@@ -1,4 +1,5 @@
 """gw: query the vine. Output is plain, short text by default; --json for tools."""
+import gc
 import argparse
 import json
 import os
@@ -10,6 +11,8 @@ import sys
 from collections import defaultdict, deque
 
 from . import build, look
+from .services import label_routes
+from .paths import relpath
 
 KTAG = {"db": "db", "http": "http", "queue": "queue", "llm": "llm", "cache": "redis"}
 FLOW = ("call", "dispatch", "async", "db", "http", "queue")
@@ -21,16 +24,24 @@ class G:
     def __init__(self, root, con):
         self.root, self.con = root, con
         con.row_factory = sqlite3.Row
+        gc.disable()  # every row stays in memory: collecting while they load only costs time
+        try:
+            self._load(con)
+        finally:
+            gc.freeze()
+            gc.enable()
+
+    def _load(self, con):
         self.n = {r["id"]: dict(r) for r in con.execute("select * from nodes")}
         for v in self.n.values():
-            v["params"] = json.loads(v["params"])
-            v["entries"] = json.loads(v["entries"])
-            v["tags"] = json.loads(v["tags"])
+            for k in ("params", "entries", "tags"):
+                v[k] = json.loads(v[k]) if v[k] != "[]" else []
+        no = frozenset()
         self.out, self.inn = defaultdict(list), defaultdict(list)
         for r in con.execute("select * from edges"):
             e = dict(r)
-            e["req"] = frozenset(x for x in (e.get("req") or "").split(",") if x)
-            e["off"] = frozenset(x for x in (e.get("off") or "").split(",") if x)
+            e["req"] = frozenset(x for x in e["req"].split(",") if x) if e.get("req") else no
+            e["off"] = frozenset(x for x in e["off"].split(",") if x) if e.get("off") else no
             e["lines"] = [int(x) for x in (e.get("lines") or "").split(",") if x] or ([e["line"]] if e["line"] else [])
             self.out[e["src"]].append(e)
             self.inn[e["dst"]].append(e)
@@ -63,6 +74,11 @@ class G:
             return " [test]"
         return ""
 
+    def declared(self, i):
+        """' (config/routes.rb:12)': where the route or schedule of an entry point is written."""
+        d = self.n[i]["tags"].get("decl")
+        return " (" + ", ".join(self.path(f, ln) for f, ln in d) + ")" if d else ""
+
     def nm(self, i):
         return f"{self.n[i]['name']} {i}{self.tag(i)}" + (" [reflection: callees hidden]" if self.n[i]["tags"].get("reflect") else "")
 
@@ -72,8 +88,32 @@ class G:
         if ref in self.n:
             return [ref]
         nodes = [v for v in self.n.values() if kinds is None or v["kind"] in kinds]
+        if re.match(r"[\w\\]+(::|#|->|\\)[^\s/]+$", ref):  # Api::OrdersController#pay, Store::new, App\\Models\\Order->total
+            ref = re.sub(r"::|#|->|\\", ".", re.sub(r"\(.*", "", ref))
+        rm = re.match(r"(?:([A-Za-z]+) +)?(/\S*)$", ref)
+
+        def route(v):  # 'POST /login' for a handler labelled 'GET|POST /login, /signin', and /items for /items/
+            if not rm or v["kind"] != "entry" or g_kind(self, v) not in ("http", "grpc"):
+                return False
+            paths = [p.rstrip("/") for verbs, p in label_routes(v["label"]) if p[:1] == "/" and (not rm.group(1) or verbs & {"ANY", rm.group(1).upper()})]
+            return fits(rm.group(2).rstrip("/"), paths)
+
+        def route_as(how):
+            def t(v):
+                nonlocal fits
+                fits = how
+                return route(v)
+            return t
+        fits = lambda want, paths: want in paths
+        # /orders/:id, /orders/<int:id>, /orders/[id] and /orders/12 are all /orders/{order_id}
+        shape = lambda p, num=False: "/".join("{}" + re.sub(r".*\}", "", s) * (s[:1] == "{") if re.match(r"[:{<\[$*]", s) or num and s.isdigit() else s for s in p.split("?")[0].split("/"))
         tries = [
-            lambda v: v["label"] == ref or v["label"].endswith(" " + ref),
+            lambda v: v["label"] == ref or v["label"].endswith(" " + ref) or v["kind"] == "entry" and ", " in v["label"] and any(
+                p == ref or p.endswith(" " + ref) for p in v["label"].split(", ")),
+            route_as(lambda want, paths: want in paths),
+            route_as(lambda want, paths: shape(want) in [shape(p) for p in paths]),
+            route_as(lambda want, paths: shape(want, True) in [shape(p) for p in paths]),
+            route_as(lambda want, paths: len(want) > 1 and any(shape(p).endswith(shape(want, True)) for p in paths)),  # without the /api it is mounted under
             lambda v: v["name"] == ref,
             lambda v: v["name"].endswith("." + ref),
             lambda v: v["key"] == ref or v["key"].split("(")[0].replace("#", ".").endswith(ref),
@@ -89,7 +129,14 @@ class G:
     def one(self, ref, kinds=None):
         hits = self.resolve(ref, kinds)
         if not hits:
-            fail(f"no function matches '{ref}'. Try: gw find {ref}")
+            near = self.similar(ref)
+            words = [w for w in re.split(r"[^\w-]+", ref.partition("/")[2]) if len(w) > 2 and not w.isdigit()] if "/" in ref else []
+            if words:
+                hit = [(sum(w in v["label"] for w in words), v["label"]) for v in self.n.values() if v["kind"] == "entry" and "/" in v["label"]]
+                near = [x for n, x in sorted(hit, key=lambda h: (-h[0], len(h[1]))) if n][:6] or near
+                if near and "/" in near[0]:
+                    fail(f"no route matches '{ref}'. Close routes: {', '.join(near)}")
+            fail(f"no function matches '{ref}'. " + (f"Close names: {', '.join(near)}" if near else f"Try: gw find {ref}"))
         if len(hits) > 1:
             # an interface method and its implementations are one function to the caller: pick the impl
             abst = [h for h in hits if self.n[h]["sub"] == "abstract"]
@@ -105,6 +152,19 @@ class G:
             fail("\n".join(lines))
         return hits[0]
 
+    def similar(self, ref, k=5):
+        """Names spelled almost like ref, for a typo or a half-remembered name."""
+        import difflib
+        low = ref.lower()
+        names = {}
+        for v in self.n.values():
+            if v["kind"] in ("fn", "entry") and v["sub"] != "acc":
+                names.setdefault((v["name"] if "." in ref else v["short"]).lower(), v["name"])
+        for c in self.c.values():
+            if c["kind"] not in ("module", "test"):
+                names.setdefault(c["name"].lower(), c["name"])
+        return [names[x] for x in difflib.get_close_matches(low, names, n=k, cutoff=0.7)]
+
     def many(self, ref, kinds=None):
         """Like one(), but a name that matches overloads of one method (same class, same name) gives all of them,
         so `gw callers RedisService.del` answers for every del instead of asking for an id."""
@@ -113,6 +173,18 @@ class G:
                 and len({(self.n[h]["owner"], self.n[h]["short"]) for h in hits}) == 1:
             return hits
         return [self.one(ref, kinds)]
+
+    def class_of(self, ref):
+        """The class a name means, when no function has that name: `gw callers Order` asks about the class."""
+        kind, cs = self.container(ref)
+        cs = [c for c in cs if c["kind"] not in ("module", "test") and ref in (c["id"], c["fqn"], c["name"], c["name"].split(".")[-1])]
+        if len(cs) != 1 or any(ref in (v["name"], v["short"]) and v["kind"] != "ext" and not re.search(r"#<(init|view)>", v["key"]) for v in self.n.values()):
+            return None
+        return cs[0]
+
+    def members(self, c):
+        ids = {c["id"]} | {x["id"] for x in self.c.values() if x["parent"] == c["id"]}
+        return [v["id"] for v in self.n.values() if v["owner"] in ids and v["kind"] != "ext"]
 
     def container(self, ref):
         ref = ref.strip().rstrip("/")
@@ -160,18 +232,22 @@ def rel_cwd(root, rel):
     Paths in the index are relative to the service folder, and a shared module's start with ../, so printing them as stored
     sends a reader at the repo root to the wrong place."""
     p = os.path.normpath(os.path.join(root, rel))
-    try:
-        r = os.path.relpath(p)
-    except ValueError:  # another drive on Windows
-        r = p
-    if r.startswith(".." + os.sep + ".." + os.sep + ".."):
+    r = relpath(p)
+    if r.startswith("../../.."):
         r = p
     return r.replace("\\", "/")
 
 
+JSON = [False]  # --json: errors are JSON too, so a caller that parses the answer can read why there is none
+
+
 def fail(msg):
-    print(msg)
+    print(json.dumps({"error": msg}) if JSON[0] else msg)
     sys.exit(2)
+
+
+def g_kind(g, v):
+    return g.ent.get(v["id"], {}).get("kind")
 
 
 def find_root(start):
@@ -195,7 +271,7 @@ def find_below(start, depth=4):
             found.append(base)
             subdirs[:] = []
             continue
-        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+        if relpath(base, top).count("/") >= depth - 1:
             subdirs[:] = []
         subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
     return found
@@ -210,7 +286,7 @@ def pick_root(start):
         return below[0]
     if below:
         fail("several graphwine indexes below here; run gw inside one or pass -C:\n" +
-             "\n".join(f"  gw -C {shlex.quote(os.path.relpath(b))} ..." for b in below))
+             "\n".join(f"  gw -C {shlex.quote(relpath(b))} ..." for b in below))
     return None
 
 
@@ -258,6 +334,12 @@ def cmd_index(args):
     root = os.path.abspath(args.dir)
     import time
     t = time.time()
+    if args.background:  # after an edit: get the index ready before the next question
+        try:
+            build.ensure(root, background=True)
+        except build.Superseded:
+            pass
+        return
     con, n = build.ensure(root, libs=args.lib, force=args.force)
     g = G(root, con)
     print(stats_line(g) + f" | indexed {n} files in {int((time.time() - t) * 1000)} ms")
@@ -268,17 +350,26 @@ def stats_line(g):
     k = defaultdict(int)
     for v in g.n.values():
         k["acc" if v["sub"] == "acc" else v["kind"]] += 1
-    loose = sum(1 for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] != "acc" and not v["tags"].get("role"))
+    k["test"] -= sum(1 for v in g.n.values() if v["kind"] == "test" and v["sub"] == "helper")
+    loose = sum(1 for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] != "acc" and not v["tags"].get("role") and not dunder(v))
     conf = sum(1 for v in g.n.values() if v["tags"].get("role"))
     return (f"{os.path.basename(g.root)}: {st['files']} files, {st['types']} types, {k['entry']} entries, "
             f"{k['fn']} fns ({loose} loose, " + (f"{conf} Spring config, " if conf else "") + f"{k['acc']} accessors hidden), {k['ext']} externals, {k['test']} tests, "
             f"{sum(len(v) for v in g.out.values())} edges")
 
 
+def dunder(v):
+    """__str__, __eq__ ...: Python itself calls these."""
+    return v["short"].startswith("__") and v["short"].endswith("__") and v["file"].endswith(".py")
+
+
 def cmd_stats(args):
     g = load(args)
     st = json.loads(g.con.execute("select v from meta where k='stats'").fetchone()[0])
-    emit(args, st, stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)")
+    row = g.con.execute("select v from meta where k='skipped'").fetchone()
+    bad = {rel_cwd(g.root, relpath(p, g.root)): why for p, why in (json.loads(row[0]) if row else {}).items()}
+    emit(args, dict(st, skipped=bad), stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)" +
+         (f"\nfiles not indexed ({len(bad)}): " + "; ".join(f"{p} ({why})" for p, why in list(bad.items())[:10]) if bad else ""))
 
 
 _BOUND = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[._/\\\s:#$-]+")
@@ -384,7 +475,9 @@ def cmd_find(args):
         return f"{g.nm(i)}  {g.path(v['file'], v['line'], short=True)}" + (f"  — {v['summary'][:70]}" if v["summary"] else "")
     data = [dict(g.c[f[6]], container=True) if f[5] else g.n[f[6]] for f in shown]
     if not found:
-        text = f"nothing in the graph is named like '{q}' (gw find matches function, class, route and external names; use grep for text in files)"
+        near = g.similar(q)
+        text = f"nothing in the graph is named like '{q}'" + (f". Close names: {', '.join(near)}" if near else
+                                                                " (gw find matches function, class, route and external names; use grep for text in files)")
     else:
         text = "\n".join(line(f) for f in shown) + ("\n" + more if more else "")
     emit(args, data, text)
@@ -454,6 +547,10 @@ def enclosing_if(g, v, line):
         return ""
     txt = look._src(g, v["file"])
     lo = v["line"]
+    if v["file"].endswith(".py"):
+        return look.py_if(txt, lo, line)
+    if v["file"].endswith(".go"):
+        return look.go_if(txt, lo, line)
     for k in look._opener(txt, lo, line):
         t = txt[k - 1].strip()
         m = re.match(r"^(?:\}\s*)?(?:else\s+)?if\s*\((.*)", t)
@@ -481,6 +578,9 @@ def ternary_cond(g, v, line):
         return ""
     txt = look._src(g, v["file"])
     t = txt[line - 1].strip() if line <= len(txt) else ""
+    if v["file"].endswith(".py"):
+        m = re.search(r"\w\(.*\)\s+if\s+(.+?)\s+else\b", t)
+        return m.group(1)[:80] if m else ""
     if t.startswith("? ") and line > 1:
         m = re.search(r"(?:=|return)\s*(.+?)\s*$", txt[line - 2].strip())
         if m:
@@ -616,7 +716,7 @@ def cmd_src(args):
 
 def full_sig(v):
     """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
-    if not v.get("file") or v["file"].endswith((".java", ".kt")) or not v.get("params") and "(" not in v["sig"]:
+    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs", ".php", ".rs", ".rb", ".rake")) or not v.get("params") and "(" not in v["sig"]:
         return v["sig"]
     from .build import ts_param
     head = v["sig"].split("(", 1)[0]
@@ -659,16 +759,26 @@ def cmd_ls(args):
     key = (lambda v: -len(g.inn[v["id"]])) if args.sort == "fanin" else (lambda v: (v["file"], v["line"]))
     fns.sort(key=key)
     out = []
-    many = len(cs) > 1
+    if kind == "file" and cs[0]["file"].endswith(".go"):  # Go: a type's methods may sit in other files of the package
+        here = {c["file"] for c in cs}
+        fns = [v for v in g.n.values() if v["file"] in here and (args.all or v["sub"] != "acc")]
+        fns.sort(key=key)
+        for c in g.c.values():
+            if c["id"] not in ids and any(v["owner"] == c["id"] for v in fns):
+                cs.append(c)
+    many = len({c["file"] for c in cs} | {v["file"] for v in fns if v["file"].endswith(".go")}) > 1
+    at, body = {}, defaultdict(list)  # class -> where its functions go: under its own heading
     for c in sorted(cs, key=lambda c: c["line"]):
-        an = " ".join("@" + a[0] for a in json.loads(c["annots"]))
+        an = " ".join("@" + a[0] for a in json.loads(c["annots"]) if not a[0].startswith("__"))
         ext = json.loads(c["ext"]) + json.loads(c["impl"])
         out.append(f"{c['kind']} {c['name']}" + (f" : {', '.join(ext)}" if ext else "") + (f"  {an}" if an else "") +
                    f"  {g.path(c['file'], c['line'], c['end'])}")
-        ts_ = not c["file"].endswith((".java", ".kt"))
+        ts_ = not c["file"].endswith((".java", ".kt", ".cs"))
         if args.fields or (ts_ and not c["nfn"] and c["kind"] in ("class", "interface")):
             fl = json.loads(c["fields"]).items()
-            out.append("  fields: " + ", ".join((f"{n}{'?' if t.endswith('?') else ''}: {t.rstrip('?')}" if ts_ else f"{t} {n}") for n, t in fl))
+            if fl and not (c["file"].endswith(".py") and c["name"].endswith(".Meta") and not args.fields):
+                out.append("  fields: " + ", ".join((f"{n}{'?' if t.endswith('?') else ''}: {t.rstrip('?')}" if ts_ and t else n if ts_ else f"{t} {n}") for n, t in fl))
+        at[c["id"]] = len(out)
     counts = args.sort == "fanin" or args.callers or args.calls
     for v in fns:
         ln = v["line"]
@@ -683,11 +793,14 @@ def cmd_ls(args):
         if counts:
             fi, fo = len({e["src"] for e in g.inn[v["id"]]}), len({e["dst"] for e in g.out[v["id"]]})
             s += f"  ←{fi} →{fo}"
-        out.append(s)
+        dest = body[v["owner"]] if args.sort != "fanin" and v["owner"] in at else out
+        dest.append(s)
         if args.callers and g.inn[v["id"]]:
-            out.append("      ← " + ", ".join(fmt_edge(g, e, "src") for e in g.inn[v["id"]][:6]))
+            dest.append("      ← " + ", ".join(fmt_edge(g, e, "src") for e in g.inn[v["id"]][:6]))
         if args.calls and g.out[v["id"]]:
-            out.append("      → " + ", ".join(fmt_edge(g, e, "dst") for e in g.out[v["id"]][:6]))
+            dest.append("      → " + ", ".join(fmt_edge(g, e, "dst") for e in g.out[v["id"]][:6]))
+    for cid in sorted(body, key=lambda k: -at[k]):
+        out[at[cid]:at[cid]] = body[cid]
     if hidden:
         out.append(f"  ({hidden} getters/setters hidden, --all to show)")
     emit(args, {"containers": cs, "fns": fns}, "\n".join(out))
@@ -738,10 +851,59 @@ def pruned_lines(g, side="src"):
     return (["paths ruled out by arguments:"] + out) if out else []
 
 
+TREE_LINES = 60
+
+
 def tree(g, i, side, depth, args):
-    lines, seen = [], set()
-    count = [0]
-    lim = None if args.all else 60
+    """The calls below (or above) a function, one per line. A tree too long to print is cut by depth, not in the
+    middle: what the function does itself matters more than the inside of its first helper."""
+    lim = None if args.all else TREE_LINES
+    lines, more = _tree(g, i, side, depth, args)
+    if lim is None or len(lines) <= lim:
+        return lines
+    d = 1
+    best, more = _tree(g, i, side, 1, args)
+    while d + 1 < depth:
+        ls, m = _tree(g, i, side, d + 1, args)
+        if len(ls) > lim:
+            break
+        d, best, more = d + 1, ls, m
+    if len(best) > lim:
+        return best[:lim] + [f"  … {len(best) - lim} more lines (--all)"]
+    if more:
+        best.append(f"  … cut at depth {d}; + marks {more} functions that call more (gw {'callers' if side == 'src' else 'trace'} one of them, or --all)")
+    return best
+
+
+def around(g, i):
+    """What a framework runs around every request to this action because a parent class says so: the edges are on the
+    line the action is defined on and lead to another file."""
+    v = g.n[i]
+    if v["kind"] != "entry":
+        return []
+    return [e["dst"] for e in g.out[i] if e["line"] == v["line"] and e["kind"] == "call" and g.n[e["dst"]]["file"] not in (None, "", v["file"])]
+
+
+def _tree(g, i, side, depth, args):
+    lines, seen, files = [], set(), set()
+    more, hide = [0], set()
+
+    def at(rel, ln):
+        """The path in full the first time a file comes up, its name after that."""
+        if not rel:
+            return ""
+        p = g.path(rel, ln, short=rel in files)
+        files.add(rel)
+        return p
+
+    def where(y, e):
+        if e["kind"] == "dispatch":
+            return at(g.n[y]["file"], g.n[y]["line"])
+        if side == "src":
+            ls = e.get("lines") or ([e["line"]] if e.get("line") else [])
+            return at(g.n[y]["file"], ls[0] if ls else g.n[y]["line"]) + "".join(f", :{x}" for x in ls[1:])
+        d = at(g.n[y]["file"], g.n[y]["line"])
+        return L(e) + (f" → {d}" if d else "")
 
     def rec(x, d, prefix, gate=frozenset()):
         es = sorted(g.inn[x] if side == "src" else g.out[x], key=lambda e: e["line"])
@@ -754,42 +916,131 @@ def tree(g, i, side, depth, args):
                     flat += sorted(g.inn[e["src"]], key=lambda x: x["line"])
                 else:
                     flat.append(e)
-            es = flat
+            tests = [e for e in flat if g.n[e["src"]]["kind"] == "test"]
+            flat = [e for e in flat if g.n[e["src"]]["kind"] != "test"]
+            flat.sort(key=lambda e: (g.n[e["src"]]["file"] or "", e["line"]))
+            es = flat + (tests if args.all or len(tests) <= 3 else [])
+            hidden = [] if args.all or len(tests) <= 3 else tests
+        else:
+            hidden = []
         for e in es:
             y = e[side]
-            if lim and count[0] >= lim:
-                return
-            count[0] += 1
+            if x == i and y in hide:
+                continue
             blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
             if blocked:  # this caller passes the flag the call below needs as false or empty
                 lines.append(f"{prefix}{g.n[y]['name']} {y} {L(e)} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
                 continue
             marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "")
             kind = " (impl)" if e["kind"] == "dispatch" else ""
-            line = L(e) if e["kind"] != "dispatch" else ""
             if y == x:
                 lines.append(f"{prefix}↻ calls itself {L(e)}" + (f" ({rec_info(g, x)['kind']})" if rec_info(g, x) else ""))
                 continue
             if y in seen:
-                lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}")
+                lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}" + (f" {where(y, e)}" if side == "src" else ""))
                 continue
             seen.add(y)
+            dec = g.declared(y) if side == "src" else ""
             # interface method with one implementation: print both on one line, keep walking from the impl
             impls = [x for x in g.out[y] if x["kind"] == "dispatch"] if side == "dst" and g.n[y]["sub"] == "abstract" else []
             if len(impls) == 1 and impls[0]["dst"] not in seen:
                 z = impls[0]["dst"]
                 seen.add(z)
-                lines.append(f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {line}".rstrip())
+                text = f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {where(z, e)}".rstrip()
                 y = z
             else:
-                lines.append(f"{prefix}{g.nm(y)}{kind}{marks} {line}".rstrip())
+                text = f"{prefix}{g.nm(y)}{dec}{kind}{marks} {where(y, e)}".rstrip()
             if d + 1 < depth:
+                lines.append(text)
                 rec(y, d + 1, prefix + "  ", e.get("req", frozenset()) if side == "src" else e.get("off", frozenset()))
+            else:
+                deeper = any(z[side] not in seen for z in (g.inn[y] if side == "src" else g.out[y]))
+                more[0] += deeper
+                lines.append(text + (" +" if deeper and side == "dst" else ""))
+        if hidden:
+            nf = len({g.n[e["src"]]["file"] for e in hidden})
+            lines.append(f"{prefix}{len(hidden)} tests in {nf} file{'s' if nf != 1 else ''} (gw tests {g.n[x]['name']}, or --all)")
     seen.add(i)
+    shared = around(g, i) if side == "dst" and not args.all else []
+    if len(shared) > 2:
+        seen.update(shared)
+        lines.append("  around every request: " + ", ".join(f"{g.n[x]['name']} {x}" for x in shared) + " (--all shows inside)")
+        hide.update(shared)
     rec(i, 0, "  ")
-    if lim and count[0] >= lim:
-        lines.append(f"  … cut at {lim} lines (--all, or -d smaller)")
-    return lines
+    return lines, more[0]
+
+
+CODE_LINES = 260
+AROUND = 10     # lines kept before a call in a long caller; half as many after it
+UP_LINES = 16   # `gw callers` without -d goes up to the entry points as long as the answer stays this short
+
+
+def up_depth(g, i, args, lim=UP_LINES):
+    """How far up to go when nobody said: as many levels as fit, at least one."""
+    if args.d is not None:
+        return args.d
+    best = 1
+    for d in range(2, 9):
+        ls, more = _tree(g, i, "src", d, args)
+        if len(ls) > lim:
+            break
+        best = d
+        if not more:
+            break
+    return best
+
+
+def path_code(g, i, side, depth, args):
+    """--code: the source of the functions in the tree, nearest first, so they need no separate reads. Long ones are
+    cut, and what a request does before its action (filters, middleware) and tests are left out."""
+    out, left, names = [], CODE_LINES, []
+    shared = set(around(g, i)) if side == "dst" else set()
+    shared = shared if len(shared) > 2 else set()
+    dist, q, live, at = {i: 0}, deque([i]), set(), defaultdict(set)
+    reach = walk(g, i, side, depth)
+    while q:
+        x = q.popleft()
+        for e in g.out[x] if side == "dst" else g.inn[x]:
+            y = e[side]
+            if side == "src" and y in reach:
+                at[y] |= set(e.get("lines") or [e["line"]])
+            if y in reach and y not in dist and y not in shared:
+                dist[y] = dist[x] + 1
+                q.append(y)
+    if side == "dst":  # what writes or triggers something comes before helpers that only read or format
+        q = deque(x for x in dist if g.n[x]["kind"] == "ext" and ext_verb(g.n[x]) != "reads" or x != i and g.n[x]["kind"] == "entry")
+        while q:
+            x = q.popleft()
+            if x not in live:
+                live.add(x)
+                q += [e["src"] for e in g.inn[x] if e["src"] in dist]
+    for d, k in sorted((d + (0 if side == "src" or k in live or not d else 100), k) for k, d in dist.items()):
+        v = g.n[k]
+        if not v["file"] or v["kind"] == "test" or v["sub"] == "abstract":
+            continue
+        t = _filetext(g, v["file"])[v["line"] - 1:v["end"]]
+        if len(t) <= (3 if d > 1 else 1) and d:  # the tree says all there is to a one-line helper
+            continue
+        if left <= 0:
+            names.append(v["name"])
+            continue
+        near = [ln - v["line"] for ln in at[k] if ln and 0 <= ln - v["line"] < len(t)] if d else []
+        if near and len(t) > AROUND * 4:  # a long caller: its first line and what is around the calls
+            keep = sorted({0} | {x for ln in near for x in range(max(0, ln - AROUND), min(len(t), ln + AROUND // 2 + 1))})[:max(30, min(80, left))]
+            out.append(f"// {v['name']}  {g.path(v['file'], v['line'], v['end'])}, around the call")
+            for a, x in zip([-1] + keep, keep):
+                out += ["…"] * (x > a + 1) + [f"{v['line'] + x} {t[x].rstrip()}"]
+            left -= len(keep) + 1
+            continue
+        cap = max(30, min(80, left))
+        out.append(f"// {v['name']}  {g.path(v['file'], v['line'], v['end'])}")
+        out += [f"{v['line'] + k} {x.rstrip()}" for k, x in enumerate(t[:cap])]
+        if len(t) > cap:
+            out.append(f"… {len(t) - cap} more lines")
+        left -= min(len(t), cap) + 1
+    if names:
+        out.append(f"// not shown: {', '.join(names[:12])}" + (f", +{len(names) - 12}" if len(names) > 12 else "") + " (gw src NAME ...)")
+    return [""] + out if out else []
 
 
 def unresolved_calls(g, i):
@@ -834,11 +1085,134 @@ def text_lines(extra, args):
     return out
 
 
+def import_lines(g, src, dst, names):
+    """Lines of file src that import from dst."""
+    words = [w for w in names.split(",") if w not in ("*", "default")]
+    stem = os.path.splitext(os.path.basename(dst))[0]
+    stem = os.path.basename(os.path.dirname(dst)) if stem in ("__init__", "index") else stem
+    rx = re.compile(r"\b(import|from|require|export)\b")
+    hits = []
+    txt = _filetext(g, src)
+    for k, s in enumerate(txt, 1):
+        if rx.search(s) and (re.search(r"\b" + re.escape(stem) + r"\b", s) or any(re.search(r"\b" + re.escape(w.split(".")[-1]) + r"\b", s) for w in words)):
+            hits.append(k)
+    return hits
+
+
+def cmd_importers(args):
+    """Files that import a file, module or class."""
+    g = load(args)
+    ref = args.target.strip().rstrip("/")
+    files = {r[0] for r in g.con.execute("select distinct dst from imports")} | {r[0] for r in g.con.execute("select distinct src from imports")} | \
+        {c["file"] for c in g.c.values()}
+    want = {f for f in files if f == ref or g.path(f) == ref} or {f for f in files if f.endswith("/" + ref)}
+    c = None
+    if not want and re.match(r"^[\w.]+$", ref):  # app.models, or a class
+        p = ref.replace(".", "/")
+        want = {f for f in files if re.search(r"(^|/)" + re.escape(p) + r"(/__init__\.py|/index\.\w+|\.\w+)$", f)}
+        if not want:
+            c = g.class_of(ref)
+            want = {c["file"]} if c else set()
+    if not want:
+        fail(f"no file, module or class matches '{args.target}'")
+    if len(want) > 1:
+        fail(f"'{args.target}' matches {len(want)} files:\n" + "\n".join("  " + g.path(f) for f in sorted(want)[:12]))
+    f = want.pop()
+    rows = [tuple(r) for r in g.con.execute("select src, names from imports where dst=? order by src", (f,))]
+    if c:
+        rows = [(s, n) for s, n in rows if c["name"].split(".")[0] in n.split(",") or "*" in n.split(",")]
+    lines = [f"{len(rows)} files import {c['name'] + ' from ' if c else ''}{g.path(f)}"]
+    shown, more = cap(rows, args, 60)
+    data = []
+    for s, names in shown:
+        ln = import_lines(g, s, f, names)
+        lines.append(f"  {g.path(s)}" + (f":{ln[0]}" if ln else "") + f"  {names.replace(',', ', ')[:120]}")
+    data = [{"file": s, "names": n.split(",")} for s, n in rows]
+    if more:
+        lines.append(more)
+    if f.endswith(".java"):
+        lines.append("(classes of the same package use it without an import: gw callers CLASS)")
+    emit(args, data, "\n".join(lines))
+
+
+def _above(g, k, args, lim):
+    """Who calls a function that uses the class, up to the entry points, when that is short."""
+    if g.n[k]["kind"] == "entry":
+        return []
+    d = args.d if args.d is not None else 8
+    while d > 1:
+        ls, _ = _tree(g, k, "src", d - 1, args)
+        if args.d is not None or len(ls) <= lim:
+            return ["  " + x for x in ls if not re.match(r"\s*\d+ tests? in ", x) and "[test]" not in x]
+        d -= 1
+    return []
+
+
+def class_uses(g, args, c):
+    """Who uses a class: functions that call its methods, query it or make one, what extends it, files that only import it."""
+    own = set(g.members(c))
+    short = c["name"].split(".")[-1]
+    # a Django model is used through its manager: Order.objects.open() is a use of Order
+    mgr = {}
+    for t in json.loads(c["fields"]).values() if c["file"].endswith(".py") else ():
+        for w in re.findall(r"\b([A-Z]\w*(?:Manager|QuerySet))\b", t):
+            for x in g.c.values():
+                if x["name"] == w and x["file"].endswith(".py"):
+                    mgr.update({i: "objects." for i in g.members(x)})
+    own |= set(mgr)
+    tgt = own | {v["id"] for v in g.n.values() if v["kind"] == "ext" and v["name"].startswith(c["name"] + ".")}
+    uses = defaultdict(dict)
+    for i in tgt:
+        for e in g.inn[i]:
+            if e["src"] not in own and e["kind"] != "dispatch":
+                nm = "." + mgr.get(i, "") + g.n[i]["short"] if g.n[i]["short"] != "<init>" else "new"
+                uses[e["src"]].setdefault(nm + (" [db]" if g.n[i]["kind"] == "ext" else ""), []).extend(e["lines"])
+    files = {r[0]: r[1] for r in g.con.execute("select src, names from imports where dst=?", (c["file"],)) if {c["name"].split(".")[0], "*"} & set(r[1].split(","))}
+    here = os.path.dirname(c["file"])
+    byfile = defaultdict(list)
+    for v in g.n.values():
+        if v["file"] and v["kind"] != "ext":
+            byfile[v["file"]].append(v)
+    for r in g.con.execute("select distinct file, line from sites where name=?", (short,)):
+        if r[0] in files or r[0] == c["file"] or (r[0].endswith(".java") and os.path.dirname(r[0]) == here):
+            v = min((v for v in byfile[r[0]] if v["line"] <= r[1] <= v["end"]), key=lambda v: v["end"] - v["line"], default=None)
+            if v and v["id"] not in own and short[:1].isupper() and r[1] not in uses[v["id"]].get("new", []):
+                uses[v["id"]].setdefault("new", []).append(r[1])
+    uses = {k: v for k, v in uses.items() if v}
+    app = sorted((k for k in uses if g.n[k]["kind"] != "test"), key=lambda k: (g.n[k]["file"], g.n[k]["line"]))
+    tst = sorted((k for k in uses if g.n[k]["kind"] == "test"), key=lambda k: (g.n[k]["file"], g.n[k]["line"]))
+    lines = [f"uses of class {c['name']}  {g.path(c['file'], c['line'], c['end'])}: {len(app)} functions, {len(tst)} tests"]
+    shown, more = cap(app, args, 40)
+    for k in shown:
+        lines.append(f"  {g.nm(k)}{g.declared(k)}  {g.path(g.n[k]['file'], short=True)}  " +
+                     ", ".join(f"{m} " + ",".join(f":{x}" for x in sorted(set(ls))[:4]) for m, ls in sorted(uses[k].items(), key=lambda x: min(x[1] or [0]))[:8]))
+        if args.d is not None or len(shown) <= 12:
+            lines += _above(g, k, args, 6)
+    if more:
+        lines.append(more)
+    subs = [x["name"] for x in g.c.values() if short in [re.sub(r"[<\[].*", "", b).split(".")[-1] for b in json.loads(x["ext"]) + json.loads(x["impl"])]]
+    if subs:
+        lines.append("extended by: " + ", ".join(subs[:20]) + (f" +{len(subs) - 20}" if len(subs) > 20 else ""))
+    seen = {g.n[k]["file"] for k in uses}
+    rest = sorted(f for f in files if f not in seen)
+    if rest:
+        lines.append("imported but not called in: " + ", ".join(g.path(f) for f in rest[:15]) + (f" +{len(rest) - 15}" if len(rest) > 15 else ""))
+    if tst:
+        lines.append("tests: " + ", ".join(g.n[k]["name"] for k in tst[:8]) + (f" +{len(tst) - 8} more (gw tests {c['name']})" if len(tst) > 8 else ""))
+    emit(args, {"class": c["fqn"], "uses": [{"id": k, "name": g.n[k]["name"], "of": uses[k]} for k in app + tst], "extended_by": subs, "imported_by": sorted(files)}, "\n".join(lines))
+
+
 def cmd_callers(args):
     g = load(args)
+    c = g.class_of(args.ref)
+    if c:
+        return class_uses(g, args, c)
     ids = g.many(args.ref)
     lines, docs = [], []
+    asked = args.d
     for i in ids:
+        args.d = asked
+        args.d = up_depth(g, i, args)
         lines.append(f"callers of {g.nm(i)}" + (f" {g.n[i]['sig'][:90]}" if len(ids) > 1 else "") + (f" (depth {args.d})" if args.d > 1 else ""))
         t = tree(g, i, "src", args.d, args)
         lines += t if t else ["  none in the graph"]
@@ -855,6 +1229,9 @@ def cmd_callers(args):
     lines += rl
     if rr:
         docs[0]["remote_callers"] = rr
+    if args.code:
+        for i in ids[:3]:
+            lines += path_code(g, i, "src", asked or 1, args)  # the way up is in the tree; its source only when asked for
     emit(args, docs[0] if len(docs) == 1 else docs, "\n".join(lines))
 
 
@@ -953,7 +1330,7 @@ def cmd_trace(args):
     g = load(args)
     i = g.one(args.ref)
     v = g.n[i]
-    lines = [f"{g.nm(i)}  {g.path(v['file'], v['line'], short=True)}"] + tree(g, i, "dst", args.d, args)
+    lines = [f"{g.nm(i)}{g.declared(i)}  {g.path(v['file'], v['line'], short=True)}"] + tree(g, i, "dst", args.d, args)
     reach = walk(g, i, "dst", args.d)
     ext = defaultdict(set)
     for k in reach:
@@ -967,6 +1344,8 @@ def cmd_trace(args):
     remote = []
     if not getattr(args, "local", False):
         lines += remote_trace(g, args, [k for k in reach if g.n[k]["kind"] == "ext" and g.n[k]["sub"] == "http"], remote, {(args._root, i)})
+    if args.code:
+        lines += path_code(g, i, "dst", args.d, args)
     emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()],
                 "remote": remote}, "\n".join(lines))
 
@@ -1181,7 +1560,10 @@ def cmd_touches(args):
 
 def cmd_impact(args):
     g = load(args)
-    ids = [i for r in args.ref for i in g.many(r)]
+    whole = {r: g.class_of(r) for r in args.ref}  # a class: a change to any of its methods
+    ids = [i for r in args.ref for i in (g.members(whole[r]) if whole[r] else g.many(r))]
+    if not ids:
+        fail(f"class {args.ref[0]} has no functions of its own; gw callers {args.ref[0]} shows who uses it")
     up = {}
     for i in ids:
         for k, (d, e) in walk(g, i, "src", args.d).items():
@@ -1191,7 +1573,7 @@ def cmd_impact(args):
     ents = [k for k in up if g.n[k]["kind"] == "entry"]
     tests = g.con.execute(f"select distinct test from tests where fn in ({','.join('?' * len(ids))})", ids).fetchall()
     tests = [r[0] for r in tests]
-    head = ", ".join(g.nm(i) for i in ids)
+    head = ", ".join(f"class {whole[r]['name']} ({len(g.members(whole[r]))} fns)" if whole[r] else ", ".join(g.nm(i) for i in g.many(r)) for r in args.ref)
     lines = [f"impact of {head}: {len(fns)} fns above it, {len(ents)} entry points, {len(tests)} tests"]
     rel = set(ids)
     for i in ids:
@@ -1231,9 +1613,12 @@ def cmd_impact(args):
 
 def cmd_tests(args):
     g = load(args)
-    i = g.one(args.ref)
-    rows = g.con.execute("select test, min(depth) d from tests where fn=? group by test order by d", (i,)).fetchall()
-    lines = [f"tests reaching {g.nm(i)}: {len(rows)}"]
+    c = g.class_of(args.ref)
+    ids = g.members(c) if c else []
+    i = ids[0] if ids else g.one(args.ref)
+    ids = ids or [i]
+    rows = g.con.execute(f"select test, min(depth) d from tests where fn in ({','.join('?' * len(ids))}) group by test order by d", ids).fetchall()
+    lines = [f"tests reaching {'class ' + c['name'] if c else g.nm(i)}: {len(rows)}"]
     for t, d in rows:
         v = g.n[t]
         lines.append(f"  {v['name']} {t}  {g.path(v['file'], v['line'], short=True)}  {'direct' if d == 1 else f'{d} hops'}")
@@ -1267,21 +1652,35 @@ def run_lines(g, test_ids):
 def cmd_changed(args):
     g = load(args)
     rng = args.range or "HEAD"
-    try:
-        diff = subprocess.run(["git", "-C", g.root, "diff", "-U0", rng, "--"] + __import__("graphwine.look", fromlist=["x"]).CODE_GLOBS, capture_output=True, text=True).stdout
-        top = subprocess.run(["git", "-C", g.root, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-    except FileNotFoundError:
-        fail("git not found")
+    if rng.startswith("-"):
+        fail(f"not a git range: {rng}")
+
+    def git(*a):
+        try:
+            r = subprocess.run(["git", "-C", g.root, "-c", "core.quotePath=false", *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            fail("git not found")
+        if r.returncode:  # a wrong ref or no repository: never let that read as "nothing changed"
+            fail(f"git {a[0]} failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[0])
+        return r.stdout
+    # git names the real folder; the index may have been opened through a link, or a short name on Windows
+    top, base = os.path.realpath(git("rev-parse", "--show-toplevel").strip()), os.path.realpath(g.root)
+    diff = git("diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0", rng, "--", *look.CODE_GLOBS)
     hunks = defaultdict(list)
+    if ".." not in rng:  # compared with the working tree: files git doesn't track yet are new code too
+        for p in git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", *look.CODE_GLOBS).split("\0"):
+            if p:
+                hunks[relpath(os.path.join(top, p), base)].append((1, 1 << 30))
     cur = None
     for ln in diff.splitlines():
         if ln.startswith("+++ "):
-            p = ln[4:].strip()
-            cur = os.path.relpath(os.path.join(top, p[2:]), g.root) if p != "/dev/null" else None
+            p = ln[4:].strip().strip('"')
+            cur = relpath(os.path.join(top, p[2:]), base) if p != "/dev/null" else None
         elif ln.startswith("@@") and cur:
             m = re.search(r"\+(\d+)(?:,(\d+))?", ln)
-            s, c = int(m.group(1)), int(m.group(2) or 1)
-            hunks[cur].append((s, s + max(c, 1) - 1))
+            s, c = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            # lines only removed (c = 0) sat between s and s + 1: a function changed when it holds both
+            hunks[cur].append((s, s + c - 1) if c else (s + 1, s))
     hit = []
     for v in g.n.values():
         for s, e in hunks.get(v["file"], []):
@@ -1292,7 +1691,8 @@ def cmd_changed(args):
         emit(args, [], f"no indexed functions changed in {rng}")
         return
     args.ref, args.d = hit, 0
-    print(f"{len(hit)} changed fns: " + ", ".join(g.nm(i) for i in hit[:10]))
+    if not args.json:
+        print(f"{len(hit)} changed fns: " + ", ".join(g.nm(i) for i in hit[:10]))
     cmd_impact(args)
 
 
@@ -1337,12 +1737,13 @@ def look_ts_exts():
 
 def cmd_loose(args):
     g = load(args)
-    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",) and not v["tags"].get("role")
+    ls = [v for v in g.n.values() if v["kind"] == "fn" and not v["entries"] and v["sub"] not in ("acc",) and not v["tags"].get("role") and not dunder(v)
           and not (v["sub"] == "ctor" and v["file"].endswith(look_ts_exts()))]  # TS constructors: DI or `new` the graph sees
     ls.sort(key=lambda v: (v["file"], v["line"]))
     shown, more = cap(ls, args, 30)
     emit(args, shown, f"{len(ls)} fns no entry point reaches (dead, framework-called, or called through a library):\n" +
-         "\n".join(f"  {v['id']} {v['name']}  {g.path(v['file'], v['line'], short=True)}" + (f"  ←{len(g.inn[v['id']])}" if g.inn[v["id"]] else "") for v in shown) + ("\n" + more if more else ""))
+         "\n".join(f"  {v['id']} {v['name']}  {g.path(v['file'], v['line'], short=True)}" + (f"  ←{len(g.inn[v['id']])}" if g.inn[v["id"]] else "") +
+                   (f"  @{v['tags']['tags'][0]}" if v["file"].endswith(".py") and v["tags"].get("tags") else "") for v in shown) + ("\n" + more if more else ""))
 
 
 def cmd_recursion(args):
@@ -1437,7 +1838,7 @@ def cmd_at(args):
 
     def known(p):
         p = p.replace("\\", "/")
-        rel = os.path.relpath(os.path.abspath(p), g.root).replace("\\", "/") if p else ""
+        rel = relpath(os.path.abspath(p), g.root).replace("\\", "/") if p else ""
         if rel in files:
             return files[rel]
         if p in files:
@@ -1478,13 +1879,24 @@ def cmd_apis(args):
     rows = []
     for e in es:
         v = g.n[e["id"]]
-        if v["file"].endswith((".java", ".kt")):
+        if v["file"].endswith((".java", ".kt", ".cs")):
             ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
+        elif v["file"].endswith(".go"):
+            ps = ", ".join(f"{p[1]} {p[0]}" for p in v["params"] if not re.search(r"\b(ResponseWriter|http\.Request|\w*Ctx|Context)$", p[0]))
+        elif v["file"].endswith(".py"):  # what the client sends: not injected dependencies, the session or the request object
+            ps = ", ".join(p[1] + (f": {p[0]}" if p[0] else "") for p in v["params"]
+                           if "Depends" not in p[2] and p[1] not in ("request", "response", "background_tasks") and not re.search(r"\b(Request|Response|BackgroundTasks|\w*Session)$", p[0]))
+        elif v["file"].endswith((".rb", ".rake")):
+            ps = ", ".join(p[1] for p in v["params"])
+        elif v["file"].endswith(".rs"):
+            ps = ", ".join(f"{p[1]}: {p[0]}" for p in v["params"])
+        elif v["file"].endswith(".php"):
+            ps = ", ".join((p[0].split(".")[-1] + " " if p[0] else "") + "$" + p[1] for p in v["params"])
         else:  # Nest: the request parts only; Express handlers take (req, res)
             nest = [p for p in v["params"] if set(p[2] if len(p) > 2 else []) & {"Body", "Param", "Query", "UploadedFile", "UploadedFiles"}]
             ps = ", ".join(f"@{[d for d in p[2] if d in ('Body', 'Param', 'Query', 'UploadedFile', 'UploadedFiles')][0]} "
                            + (f"{p[1]}: " if p[2][0] == "Param" or p[0] in ("string", "number", "boolean", "") else "") + (p[0] or "any") for p in nest)
-        rows.append(f"{e['label']:<{w}}  {v['name']}({ps}) -> {v['ret'] or 'void'}  {e['id']}")
+        rows.append(f"{e['label']:<{w}}  {v['name']}({ps})" + (f" -> {v['ret'] or 'void'}" if v["ret"] or not v["file"].endswith((".py", ".go")) else "") + f"  {e['id']}")
     other = len(g.ent) - len([e for e in g.ent.values() if e["kind"] == "http"])
     shown, more = cap(rows, args, 300)
     tail = [more] if more else []
@@ -1600,8 +2012,60 @@ def guards_before(txt, start, ln):
     return out
 
 
+def py_trace(text):
+    """A Python traceback rewritten the way Java and Node print one: the error first, then frames from where it was
+    raised outward; the exception that caused it after that."""
+    if not re.search(r'File "[^"]+", line \d+, in ', text):
+        return text
+    blocks, cur = [], None
+    for ln in text.splitlines():
+        s = ln.strip()
+        s = re.sub(r"^\|\s*", "", s)  # exception groups
+        m = re.match(r'File "([^"]+)", line (\d+)(?:, in (.+))?', s)
+        if s.startswith("Traceback (most recent call last)"):
+            cur = None
+        elif m:
+            if cur is None or cur[1]:
+                cur = [[], ""]
+                blocks.append(cur)
+            cur[0].append((m.group(3) or "<module>", m.group(1), m.group(2)))
+        elif cur is not None and not cur[1] and re.match(r"^[A-Za-z_][\w.]*(:\s|$)", s) and not ln.startswith("    ") and (
+                re.search(r"(Error|Exception|Exit|Interrupt|Warning|Iteration|NotFound|Denied|Timeout\w*)(:|$)|^[\w.]+\.[A-Z]\w*(:|$)|^[A-Z]\w*: ", s)):
+            cur[1] = s
+        m = re.match(r"\[Previous line repeated (\d+) more times?\]", s)
+        if m and cur and cur[0]:
+            cur[0] += [cur[0][-1]] * int(m.group(1))
+    out = []
+    for i, (frames, exc) in enumerate(reversed(blocks)):
+        out.append(("caused by: " if i else "") + (exc or "error"))
+        out += [f"    at {fn.replace(' ', '')} ({p.replace(' ', '%20')}:{no})" for fn, p, no in reversed(frames)]
+    return "\n".join(out)
+
+
+def go_trace(text):
+    """A Go panic or goroutine dump, two lines per frame, rewritten one frame a line; repeated goroutines are kept."""
+    if not re.search(r"^\s+\S+\.go:\d+", text, re.M):
+        return text
+    out, fn = [], None
+    for ln in text.splitlines():
+        m = re.match(r"\s+(\S.*?\.go):(\d+)(?:\s\+0x[0-9a-f]+)?\s*$", ln)
+        if m and fn is not None:
+            out.append(f"    at {re.sub(r'[ ()]', '', fn)} ({m.group(1).replace(' ', '%20')}:{m.group(2)})")
+            fn = None
+        else:
+            if fn is not None:
+                out.append(fn)
+            fn = re.sub(r"\([^()]*\)$", "", re.sub(r"^created by (.*?)(?: in goroutine \d+)?$", r"\1", ln.strip()))
+            if not re.match(r"[\w./\-]+[.(]", fn) or " " in fn or fn != ln.strip() and ln.startswith("panic("):
+                out.append(ln)
+                fn = None if not ln.startswith("panic(") else "panic"
+                if fn:
+                    out.pop()
+    return "\n".join(out + ([fn] if fn else []))
+
+
 def cmd_stack(args):
-    """Map a pasted Java or Node stack trace to graph functions and the entry points behind them."""
+    """Map a pasted Java, Node, Python or Go stack trace to graph functions and the entry points behind them."""
     g = load(args)
     if args.file and args.file != "-" and os.path.exists(args.file):
         text = open(args.file, encoding="utf-8", errors="replace").read()
@@ -1609,17 +2073,21 @@ def cmd_stack(args):
         text = args.file  # the trace itself, passed as one quoted argument
     else:
         text = sys.stdin.read()
+    text = go_trace(py_trace(text))
     # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
     fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
-    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?)):(\d+)(?::\d+)?\)?")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs|php|rs|rb)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
     def node_file(p):
-        p = p.replace("\\", "/")
+        p = p.replace("\\", "/").replace("%20", " ")
         best, bl = None, 0
+        if re.search(r"/(site-packages|dist-packages|node_modules)/|/lib/python\d", p):
+            return None
+        whole = [f for f in allfiles if p == f or p.endswith("/" + f)]
+        if whole:  # the longest path that fits: app/api/main.py, not main.py
+            return max(whole, key=len)
         for f in allfiles:
-            if p == f or p.endswith("/" + f):
-                return f
             a, b = p.split("/"), f.split("/")
             k = 0
             while k < min(len(a), len(b)) and a[-1 - k] == b[-1 - k]:
@@ -1639,6 +2107,8 @@ def cmd_stack(args):
         if rep[0]:
             lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
             rep[0] = 0
+    text = re.sub(r"\bat ([^\n]*?)\)? in ((?:[A-Za-z]:)?[^\n:]+\.cs):line (\d+)", lambda x: "at %s (%s:%s:1)" % (re.split(r"[(<\\[]", x.group(1))[0].strip() or "f", x.group(2), x.group(3)), text)  # .NET
+    text = re.sub(r"(?m)^\s*#\d+ (/?[^\n(]+?\.php)[(:](\d+)\)?:?[^\n]*", r"    at f (\1:\2:1)", text)  # PHP: #0 /app/X.php(12): App\X->run()
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)
@@ -1697,7 +2167,7 @@ def cmd_stack(args):
                         done.append(f"{d['label']} :{e['line']}")
                 if done:
                     lines.append("        before it, already ran: " + "; ".join(done[:6]))
-                chk = guards_before(txt, v["line"], ln)
+                chk = (look.py_guards if v["file"].endswith(".py") else look.go_guards if v["file"].endswith(".go") else guards_before)(txt, v["line"], ln)
                 if chk:
                     lines.append("        checks it passed first: " + "; ".join(chk[:5]))
             frames.append((node, ln))
@@ -1780,6 +2250,13 @@ def cmd_stack(args):
             v = g.n[node]
             txt = _filetext(g, v["file"])
             for k in range(max(ln, v["line"]), min(v["end"], len(txt)) + 1):
+                if v["file"].endswith(".py"):
+                    ind = len(txt[k - 1]) - len(txt[k - 1].lstrip())
+                    mp = re.match(r"\s*except\b\s*\*?\s*(.*?)(?:\s+as\s+\w+)?\s*:", txt[k - 1])
+                    if mp and k > ln and ind < len(txt[ln - 1]) - len(txt[ln - 1].lstrip()):
+                        caught.append(f"{v['name']} catches {mp.group(1) or 'everything'} at :{k}: " + " ".join(t.strip() for t in txt[k:k + 3])[:140])
+                        break
+                    continue
                 mc = re.search(r"catch\s*\(\s*([\w.| ]+?)\s+\w+\s*\)|\bcatch\s*(\(\s*\w+(?:\s*:\s*\w+)?\s*\))?\s*\{|\.catch\((\s*)", txt[k - 1])
                 if mc:
                     body = " ".join(t.strip() for t in txt[k:k + 3])
@@ -1791,14 +2268,18 @@ def cmd_stack(args):
         top, tl = frames[-1]
         tv = g.n[top]
         txt = _filetext(g, tv["file"])
-        if not tv["file"].endswith((".java", ".kt")):  # skip the rest of the failing statement
+        if not tv["file"].endswith((".java", ".kt", ".cs")):  # skip the rest of the failing statement
             depth = 0
             for k in range(tl - 1, min(tv["end"], len(txt))):
                 depth += txt[k].count("(") + txt[k].count("{") + txt[k].count("[") - txt[k].count(")") - txt[k].count("}") - txt[k].count("]")
                 if depth <= 0:
                     tl = k + 1
                     break
+        while tl < tv["end"] and tl < len(txt) and re.fullmatch(r"\s*[)\]}]+,?\s*", txt[tl]) and tv["file"].endswith(".py"):
+            tl += 1
         after = [t.strip() for t in txt[tl:min(tl + 4, tv["end"])] if t.strip()][:3]
+        if tv["file"].endswith(".py") and tl >= tv["end"]:
+            after = ["nothing more (the failing call is its last statement)"]
         if after and all(re.fullmatch(r"[})\];]+", a) for a in after):
             after = ["nothing more (the failing call is its last statement)"]
         if after:
@@ -1848,6 +2329,7 @@ def main(argv=None):
     depth = lambda d: (lambda p: p.add_argument("-d", type=int, default=d, help="depth"))
     norg = lambda p: p.add_argument("--no-unresolved", "--no-text", "--no-rg", dest="no_rg", action="store_true", help="skip the calls the graph could not type")
     p = add("index", cmd_index, "build or refresh the index for a service directory")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("dir", nargs="?", default=".")
     p.add_argument("--lib", action="append", help="extra source dir (shared module); only what the service reaches is kept")
     p.add_argument("--force", action="store_true")
@@ -1862,12 +2344,14 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type", ref, depth(1), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
+    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type; for a class, who uses it", ref, depth(None), norg, lambda p: (p.add_argument("--local", action="store_true", help="leave out other services"), p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree")))
+    add("importers", cmd_importers, "files that import a file, module or class", lambda p: p.add_argument("target"))
     add("sites", cmd_sites, "every place to edit when a function changes: declarations, overrides, call sites with their code, tests",
         lambda p: p.add_argument("ref", nargs="+"), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
     add("callees", cmd_callees, "what this calls", ref, depth(1))
     add("trace", cmd_trace, "call tree down from an entry point or function, on into other services it calls over HTTP", ref, depth(8),
-        lambda p: p.add_argument("--local", action="store_true", help="stay in this service"))
+        lambda p: p.add_argument("--local", action="store_true", help="stay in this service"),
+        lambda p: p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree"))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
     add("touches", cmd_touches, "entry points that reach a table, mapper, cache or remote service (db|redis|http|queue or a name)",
         lambda p: p.add_argument("q", nargs="+"), lambda p: p.add_argument("--writes", action="store_true"),
@@ -1881,7 +2365,7 @@ def main(argv=None):
         lambda p: p.add_argument("ref", help="Class, or Class.field (same as gw field)"))
     add("field", cmd_type, "every read and write of one field (getters, setters, records, builders), with code and entry points",
         lambda p: p.add_argument("ref", help="Class.field"))
-    add("config", cmd_config, "Spring config keys the code reads: value per config file and profile, reading functions, entry points",
+    add("config", cmd_config, "settings the code reads (env vars, Spring, Django, Laravel, .NET): what sets them, reading functions, entry points",
         lambda p: p.add_argument("q", nargs="*", help="part of a key, field, class or function"))
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
@@ -1918,6 +2402,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if not hasattr(args, "json"):
         args.json = False
+    JSON[0] = args.json
     if args.cmd in FANOUT and not args.C and find_root(".") is None:
         below = find_below(".")
         if len(below) > 1:
@@ -1953,10 +2438,10 @@ def fan_out(args, roots):
                 a.fn(a)
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
-        res.append((os.path.relpath(r).replace("\\", "/"), code, buf.getvalue().strip()))
+        res.append((relpath(r).replace("\\", "/"), code, buf.getvalue().strip()))
     def empty(out):
         if args.json:
-            return False
+            return out in ("[]", "{}")
         if args.cmd == "at":  # places outside this service come back with no function: not an answer
             return not re.search(r"^  \S+ \w{4}  ", out, re.M)
         return bool(EMPTY.search(out))

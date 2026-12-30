@@ -1,17 +1,27 @@
 """Optional Claude Code hooks. They never block a tool: at session start, and after a Grep or a whole-file Read
 of a source file in an indexed service, they add one line suggesting the gw command that answers the same
-question for less. A session opened above the indexes (a monorepo root) finds them below."""
+question for less. After an edit of such a file they refresh the index in the background and say nothing. A session opened above the indexes (a monorepo root) finds them below."""
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
+
+from .paths import relpath
 
 HOOKS = {
     "SessionStart": [{"hooks": [{"type": "command", "command": "gw hook-run session"}]}],
-    "PostToolUse": [{"matcher": "Grep|Read", "hooks": [{"type": "command", "command": "gw hook-run post"}]}],
+    "PostToolUse": [{"matcher": "Grep|Read", "hooks": [{"type": "command", "command": "gw hook-run post"}]},
+                    {"matcher": "Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": "gw hook-run edit"}]}],
 }
 MARK = "gw hook-run"
+CODE = (".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".py", ".go", ".cs", ".php", ".rs", ".rb", ".rake")
+
+
+def is_code(path):
+    from . import declared   # here, so that the hook stays quick to start
+    return path.endswith(CODE) or declared.is_source(os.path.basename(path), os.path.dirname(path))
 
 
 def settings_path(scope, base=None):
@@ -105,10 +115,18 @@ def _dash_c(root, cwd):
     cwd = os.path.abspath(cwd)
     if cwd == root or cwd.startswith(root + os.sep):
         return ""
-    rel = os.path.relpath(root, cwd)
-    if not rel.startswith("..") and rel.count(os.sep) < 3:
+    rel = relpath(root, cwd)
+    if not rel.startswith("..") and rel.count("/") < 3:
         return ""  # gw finds indexes below the current folder by itself (and asks each one when there are several)
     return f"-C {_q(rel)} "
+
+
+def _refresh(root):
+    """Bring the index up to date in a process of its own, so the next question doesn't wait for it."""
+    kw = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}  # no window, own group
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # -m looks in the current folder first: not the project's
+    subprocess.Popen([sys.executable, "-m", "graphwine", "index", "--background", os.path.abspath(root)], cwd=here,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
 
 
 def hook_run(kind):
@@ -123,11 +141,18 @@ def hook_run(kind):
             _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: {CMDS} answer call-graph questions (who calls, "
                                  "what it reaches, what a change affects) in a few lines. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         elif roots:
-            rel = ", ".join(_q(os.path.relpath(r, cwd)) for r in roots)
+            rel = ", ".join(_q(relpath(r, cwd)) for r in roots)
             _say("SessionStart", f"graphwine indexes in this repo: {rel}. {CMDS} run here answer call-graph questions from the service "
                                  "that has the name (`-C <dir>` asks one service). Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         return
     tool, ti = data.get("tool_name"), data.get("tool_input") or {}
+    if kind == "edit":
+        from .cli import find_root
+        fp = os.path.join(cwd, ti.get("file_path") or "")
+        root = find_root(os.path.dirname(fp)) if is_code(fp) else None
+        if root:
+            _refresh(root)
+        return
     if tool == "Grep":
         pat = ti.get("pattern", "")
         roots, how = _where(ti.get("path") or cwd)
@@ -147,7 +172,7 @@ def hook_run(kind):
     elif tool == "Read":
         from .cli import find_root
         fp = ti.get("file_path", "")
-        root = find_root(os.path.dirname(fp)) if fp.endswith((".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")) else None
+        root = find_root(os.path.dirname(fp)) if fp.endswith(CODE) else None
         if root and not ti.get("offset"):
             c = _dash_c(root, cwd)
             _say("PostToolUse", f"graphwine (optional): `gw {c}ls {_q(os.path.basename(fp))} --callers` lists this file's functions with their callers.")

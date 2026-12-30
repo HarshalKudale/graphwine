@@ -8,6 +8,7 @@ import os
 import re
 
 from .build import SKIP_DIRS
+from .paths import relpath
 
 CONFIG_RX = re.compile(r"^(application|bootstrap)([-.][\w-]+)?\.(ya?ml|properties)$")
 CTX_KEYS = ("server.servlet.context-path", "server.context-path", "spring.webflux.base-path", "server.servlet.contextPath")
@@ -29,7 +30,7 @@ def _indexes(top, depth=6):
     for base, subdirs, _ in os.walk(top):
         if os.path.exists(os.path.join(base, ".graphwine", "graph.db")):
             found.append(base)
-        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+        if relpath(base, top).count("/") >= depth - 1:
             subdirs[:] = []
         subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
     return found
@@ -141,6 +142,13 @@ def service_info(root, top=None):
                 names.append(n.split("/")[-1])
         except (OSError, ValueError):
             pass
+    try:
+        with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as fh:
+            m = re.search(r'^\[(?:project|tool\.poetry)\][^\[]*?^name\s*=\s*["\']([^"\']+)', fh.read(), re.M | re.S)
+        if m:
+            names.append(m.group(1))
+    except OSError:
+        pass
     ctx = next((conf[k] for k in CTX_KEYS if conf.get(k)), "")
     port = conf.get("server.port", "")
     if app and (not ctx or not port):
@@ -171,6 +179,23 @@ def parse_target(label):
     if ":" in host:
         host, port = host.rsplit(":", 1)
     return verb.upper(), host.lower(), path, port
+
+
+def label_routes(label):
+    """'GET|POST /login, /signin, PUT /x' -> [({'GET', 'POST'}, '/login'), ({'GET', 'POST'}, '/signin'), ({'PUT'}, '/x')].
+    A handler can serve several verbs and paths; most labels have one of each."""
+    out, verbs = [], set()
+    for part in (label or "").split(", "):
+        v, _, path = part.rpartition(" ")
+        verbs = set(v.split("|")) if v else verbs
+        if path:
+            out.append((verbs, path))
+    return out
+
+
+def serves(label, verb, path):
+    """Does the route `label` answer `verb path`? Placeholders match any segment."""
+    return any((verb in ("ANY", "HTTP") or verbs & {"ANY", verb}) and route_match(p, path) for verbs, p in label_routes(label))
 
 
 def _segs(p):
@@ -222,7 +247,7 @@ class Siblings:
         return self._g[r]
 
     def name(self, r):
-        return os.path.relpath(r).replace("\\", "/")
+        return relpath(r).replace("\\", "/")
 
     def serve(self, label):
         """Routes in sibling services that answer an outgoing HTTP call: [(root, G, entry id)]."""
@@ -243,8 +268,7 @@ class Siblings:
             for eid, e in g2.ent.items():
                 if e["kind"] != "http" or eid not in g2.n:
                     continue
-                ev, _, ep = e["label"].partition(" ")
-                if (verb in ("ANY", "HTTP") or ev in ("ANY", verb)) and route_match(ep, p):
+                if serves(e["label"], verb, p):
                     hits.append(eid)
             if len(hits) > 1:  # the most literal route wins (/owners/new over /owners/{id})
                 score = lambda eid: sum(1 for s in _segs(g2.ent[eid]["label"].partition(" ")[2]) if not s.startswith(("{", "*", ":")))
@@ -257,7 +281,6 @@ class Siblings:
         """Outgoing HTTP calls in sibling services that land on entry eid of this service: [(root, G, ext id)]."""
         info = service_info(self.root, self.top)
         lab = g.ent.get(eid, {}).get("label", "")
-        ev, _, ep = lab.partition(" ")
         out = []
         for r in self.roots:
             g2 = self.g(r)
@@ -270,6 +293,6 @@ class Siblings:
                 p = t[2]
                 if info["ctx"] and (p == info["ctx"] or p.startswith(info["ctx"] + "/")):
                     p = p[len(info["ctx"]):] or "/"
-                if (t[0] in ("ANY", "HTTP") or ev in ("ANY", t[0])) and route_match(ep, p):
+                if serves(lab, t[0], p):
                     out.append((r, g2, i))
         return out

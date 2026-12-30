@@ -17,6 +17,7 @@ from collections import defaultdict
 
 KINDS = ("call", "dispatch")
 _LOOPVAR = [
+    re.compile(r"\bfor\s+([\w\s,]+?)\s+in\b"),  # Python
     re.compile(r"for\s*\(\s*(?:const|let|var|final)?\s*(?:[\w<>\[\]?,.]+\s+)?\[?\s*([\w\s,]+?)\s*\]?\s+(?:of|in)\b"),
     re.compile(r"for\s*\(\s*(?:final\s+)?[\w<>\[\]?,.]+\s+(\w+)\s*:"),
     re.compile(r"\(\s*\[?\s*([\w\s,]+?)\s*\]?\s*(?::\s*[\w<>\[\]|, ]+)?\)\s*=>"),
@@ -25,7 +26,7 @@ _LOOPVAR = [
     re.compile(r"(?<![\w.])(\w+)\s*->"),
 ]
 _ITER = r"(?:\b{p}\s*\.\s*(?:stream|forEach|map|flatMap|filter|find|some|every|reduce|entrySet|keySet|values|iterator|length|size)\b" \
-        r"|(?:Object\.(?:keys|values|entries)|Array\.from)\s*\(\s*{p}\b|\bfor\s*\([^)]*(?:\bof\b|\bin\b|:)\s*{p}\b)"
+        r"|(?:Object\.(?:keys|values|entries)|Array\.from)\s*\(\s*{p}\b|\bfor\s*\([^)]*(?:\bof\b|\bin\b|:)\s*{p}\b|\bfor\s+[\w\s,]+?\s+in\s+(?:\w+\(\s*)?{p}\b)"
 _VISITED = re.compile(r"\b(visited|seen|memo|cache|done)\b", re.I)
 
 
@@ -111,7 +112,7 @@ def _pnames(params):
             destr = True
             names += [re.split(r"[:=]", x)[0].strip() for x in nm.strip("{} ").split(",") if x.strip()]
         else:
-            names.append(re.sub(r"^\.\.\.|[?=].*$", "", nm).strip())
+            names.append(re.sub(r"^\.\.\.|^\*+|[?=].*$", "", nm).strip())
     return names, destr
 
 
@@ -136,13 +137,13 @@ def _args(callee, text, names, destr):
 
 
 def _root(expr):
-    m = re.match(r"\s*(?:this\.)?([A-Za-z_$][\w$]*)", expr)
+    m = re.match(r"\s*(?:this\.|self\.)?([A-Za-z_$][\w$]*)", expr)
     return m.group(1) if m else ""
 
 
 def _classify_arg(p, a, names, loopvars):
     a = a.strip()
-    if a == p or a == f"this.{p}":
+    if a in (p, f"this.{p}", f"self.{p}"):
         return "same"
     if re.search(rf"\b{re.escape(p)}\s*(?:\+\+|--)|(?:\+\+|--)\s*{re.escape(p)}\b|\b{re.escape(p)}\s*[-+]\s*\d+\b", a):
         return "step+" if re.search(r"\+\s*\d|\+\+", a) else "step-"
@@ -177,11 +178,16 @@ def _guard_limit(p, body):
 def analyze(nodes, edges, read):
     """{function key: recursion info} for every function that calls itself or is in a call cycle.
     read(path) gives a file's lines."""
+    # super().save() calls the parent's version, whose dispatch back to this override is not a loop
+    edges = [e for e in edges if not (e.get("sup") and any(x["src"] == e["dst"] and x["dst"] == e["src"] and x["kind"] == "dispatch" for x in edges))] \
+        if any(e.get("sup") for e in edges) else edges
     groups = sccs(nodes, edges)
     member = {k: grp for grp in groups for k in grp}
     selfs = {e["src"] for e in edges if e["src"] == e["dst"] and e["kind"] in KINDS
              and nodes.get(e["src"], {}).get("kind") in ("fn", "entry")}
-    rec = {}
+    rec, by_src = {}, defaultdict(list)
+    for e in edges:
+        by_src[e["src"]].append(e)
     for k in selfs | set(member):
         n = nodes.get(k)
         if not n or not n.get("file"):
@@ -191,13 +197,13 @@ def analyze(nodes, edges, read):
         lines = read(n["file"]) or []
         # call sites in this function's own file; a dispatch edge's line is the override's
         # declaration in another file, so it is never a site here
-        sites = sorted({ln for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] == "call"
+        sites = sorted({ln for e in by_src[k] if e["dst"] in inside and e["kind"] == "call"
                         for ln in (e.get("lines") or [e["line"]]) if ln and 0 < ln <= len(lines)})
-        targets = {e["dst"]: e for e in edges if e["src"] == k and e["dst"] in inside and e["kind"] in KINDS}
+        targets = {e["dst"]: e for e in by_src[k] if e["dst"] in inside and e["kind"] in KINDS}
         body = "\n".join(lines[n["line"] - 1:n["end"]])
         info = {"kind": "", "sites": sites}
         if len(grp) > 1:
-            info["cycle"] = _cycle(k, grp, edges)
+            info["cycle"] = _cycle(k, grp, by_src)
         loopvars = set()
         for rx in _LOOPVAR:
             for m in rx.finditer(body):
@@ -307,13 +313,14 @@ def _fixed_stops(body, lines, ln, start, pairs, cls):
     return False
 
 
-def _cycle(k, grp, edges):
+def _cycle(k, grp, by_src):
     """One loop through the group starting at k, as keys."""
     inside = set(grp)
     nxt = defaultdict(list)
-    for e in edges:
-        if e["src"] in inside and e["dst"] in inside and e["src"] != e["dst"] and e["kind"] in KINDS:
-            nxt[e["src"]].append(e["dst"])
+    for x in grp:
+        for e in by_src[x]:
+            if e["dst"] in inside and e["dst"] != x and e["kind"] in KINDS:
+                nxt[x].append(e["dst"])
     path, seen, x = [k], {k}, k
     while True:
         ys = nxt[x]

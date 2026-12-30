@@ -10,16 +10,21 @@ import stat
 import subprocess
 
 from . import hook
+from .paths import relpath
 
 START, END = "<!-- graphwine:start -->", "<!-- graphwine:end -->"
 GSTART, GEND = "# graphwine:start", "# graphwine:end"
 GIT_HOOKS = ("post-checkout", "post-merge", "post-rewrite")
-SKIP = {"node_modules", "dist", "build", "target", "out", "coverage", "bin", "vendor", "__pycache__"}
+SKIP = {"node_modules", "dist", "build", "target", "out", "coverage", "bin", "vendor", "__pycache__", "venv", "virtualenv", "site-packages"}
+BACKEND_PY = ("fastapi", "flask", "django", "djangorestframework", "starlette", "litestar", "sanic", "quart", "aiohttp", "tornado", "bottle",
+              "django-ninja", "flask-restful", "celery", "dramatiq", "faststream", "mcp", "fastmcp")
+TOOLS_PY = ("typer", "click")  # a command-line tool: indexed, unless a real service sits inside the same folder
+PY_FILES = ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile", "manage.py")
 BACKEND_JS = ("@nestjs/core", "express", "fastify", "koa", "@hapi/hapi", "hapi", "@trpc/server", "hono")
 
 
 def instructions(dirs, top):
-    rel = [os.path.relpath(d, top) for d in dirs]
+    rel = [relpath(d, top) for d in dirs]
     q = [shell_path(r) for r in rel]
     if rel == ["."]:
         where = "Run gw from the repo root."
@@ -34,8 +39,8 @@ def instructions(dirs, top):
 
 This repo has a graphwine index. {where} It is a call graph to use alongside your normal tools, not instead of them: keep using grep/rg and reading files for text, strings, config and docs. Reach for gw when the question is about the graph: who calls this, what an endpoint or function reaches (db, cache, HTTP, queues), what a change affects, which entry points lead to a line. Answers include file:line; read the source before you edit. `?` marks an edge the graph guessed. The index refreshes itself on every gw call.
 
-- `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches, on into the other services of this repo it calls over HTTP · `gw callers FN -d 3` · `gw impact FN` affected entry points, tests (with the command to run them) and calling services · `gw path A B`
-- Before you edit: `gw sites FN` every declaration, override and call site with its code (signature changes) · `gw type CLASS` fields with lines and columns, table, mappers, look-alike DTOs, APIs that take or return it · `gw field CLASS.f` every read and write of a field through getters, setters, records and builders (adding or renaming a field) · `gw config [key]` config keys the code reads, their value per profile file, readers and endpoints · `gw tests FN` tests that reach it and the command to run them
+- `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches, on into the other services of this repo it calls over HTTP; add `--code` to get the source of the functions on the way in the same answer, with line numbers, instead of opening their files · `gw callers FN` up to the entry points, with their routes, schedules and where those are written (or a CLASS: who uses it; `--code` too) · `gw importers FILE|CLASS` · `gw impact FN` affected entry points, tests (with the command to run them) and calling services · `gw path A B`
+- Before you edit: `gw sites FN` every declaration, override and call site with its code (signature changes) · `gw type CLASS` fields with lines and columns, table, mappers, look-alike DTOs, APIs that take or return it · `gw field CLASS.f` every read and write of a field through getters, setters, records and builders (adding or renaming a field) · `gw config [key]` settings and environment variables the code reads, what sets them, readers and endpoints · `gw tests FN` tests that reach it and the command to run them
 - `gw entries` · `gw apis [text]` HTTP APIs with body types · `gw ext [text]` external systems · `gw touches db|redis|http|queue|NAME --writes|--reads` entry points reaching a table, cache or service
 - `gw find NAME` functions, classes, routes by name (not file contents) · `gw node FN` signature, callers, calls · `gw ls CLASS|FILE` · `gw stack "PASTED TRACE"` · `gw changed [git range]` · `gw recursion`
 - `grep -rn TEXT <dir> | gw at` maps your grep or rg hits to the functions and entry points they sit in
@@ -53,7 +58,7 @@ def shell_path(p):
 
 def git_top(start):
     try:
-        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True, encoding="utf-8", timeout=10)
         return r.stdout.strip() or None if r.returncode == 0 else None
     except Exception:
         return None
@@ -61,9 +66,11 @@ def git_top(start):
 
 def _has_sources(d):
     from .ts import is_source
+    from .py import is_source as is_py
+    from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith(".java") or is_source(f) for f in files):
+        if any(f.endswith((".java", ".kt", ".cs", ".php", ".rs", ".rb", ".rake")) or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
@@ -86,7 +93,7 @@ def _js_apps(ws):
     apps = []
     for base, subdirs, files in os.walk(ws):
         subdirs[:] = sorted(x for x in subdirs if x not in SKIP and not x.startswith("."))
-        if os.path.relpath(base, ws).count(os.sep) >= 3:
+        if relpath(base, ws).count("/") >= 3:
             subdirs[:] = []
         for f in files:
             if f not in BOOT_FILES:
@@ -105,6 +112,32 @@ def _js_apps(ws):
             if d != ws and d not in apps:
                 apps.append(d)
     return apps
+
+
+def _py_backend(base, files, libs=BACKEND_PY):
+    """Why this folder is a Python service: a manage.py, or a server, worker or CLI framework among its dependencies."""
+    if "manage.py" in files:
+        return "Django (manage.py)"
+    names = [f for f in files if f in PY_FILES or re.match(r"requirements[\w.-]*\.txt$", f)]
+    if "requirements" in os.listdir(base) and os.path.isdir(os.path.join(base, "requirements")):
+        names += [os.path.join("requirements", f) for f in sorted(os.listdir(os.path.join(base, "requirements"))) if f.endswith(".txt")]
+    for f in sorted(names):
+        txt = _read(os.path.join(base, f)).lower()
+        for d in libs:
+            if re.search(r"(^|[\s\"'\[,])" + re.escape(d) + r"(\[[^\]]*\])?\s*([\"'=<>~!;,^@\]]|$)", txt, re.M):
+                return f"{d} ({f})"
+    return None
+
+
+def _go_program(base):
+    """A Go module that builds a program: a `package main` outside tests and examples."""
+    for d, subdirs, files in os.walk(base):
+        subdirs[:] = [s for s in subdirs if s not in SKIP | {"examples", "example", "testdata", "tools", "hack"} and not s.startswith((".", "_"))
+                      and not os.path.exists(os.path.join(d, s, "go.mod"))]
+        for f in files:
+            if f.endswith(".go") and not f.endswith("_test.go") and re.search(r"^package main\b", _read(os.path.join(d, f)), re.M):
+                return "Go program (go.mod)"
+    return None
 
 
 def _read(p):
@@ -169,6 +202,16 @@ def _spring_apps(root):
     return apps
 
 
+def _dotnet_app(base, files, whole):
+    """A solution with a web, worker or function project in it, or such a project on its own."""
+    for b, subdirs, fs in os.walk(base):
+        subdirs[:] = [s for s in subdirs if s not in SKIP and s != "obj" and not s.startswith(".")] if whole else []
+        for f in fs:
+            if f.endswith(".csproj") and re.search(r"Sdk\.(Web|Worker)|Microsoft\.(AspNetCore\.App|NET\.Sdk\.Functions|Azure\.Functions)", _read(os.path.join(b, f))):
+                return f"ASP.NET ({next((x for x in files if x.endswith(('.sln', '.slnx'))), f)})"
+    return None
+
+
 def libs_for(d, top):
     """Library modules a given service folder depends on, when it is a module of a multi-module JVM build."""
     for base in {top, os.path.dirname(d)}:
@@ -180,10 +223,10 @@ def libs_for(d, top):
 
 def detect_services(top):
     """Backend services under top: Spring Boot builds, and package.json files that depend on a server framework."""
-    found = []
+    found, tools = [], []
     for base, subdirs, files in os.walk(top):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        rel_depth = os.path.relpath(base, top).count(os.sep)
+        rel_depth = relpath(base, top).count("/")
         if rel_depth > 4:
             subdirs[:] = []
         why = None
@@ -212,6 +255,28 @@ def detect_services(top):
             hit = [d for d in BACKEND_JS if d in deps]
             if hit:
                 why = f"{hit[0]} (package.json)"
+        sln = [f for f in files if f.endswith((".sln", ".slnx"))]
+        if not why and (sln or any(f.endswith(".csproj") for f in files)):
+            why = _dotnet_app(base, files, bool(sln))
+        if not why and "composer.json" in files:
+            x = re.search(r'"(laravel/framework|laravel/lumen-framework|symfony/framework-bundle|symfony/runtime|slim/slim|laminas/laminas-mvc|cakephp/cakephp|api-platform/\w+)"',
+                          _read(os.path.join(base, "composer.json")))
+            why = f"{x.group(1)} (composer.json)" if x else None
+        if not why and "Gemfile" in files:
+            g = re.search(r"^\s*gem\s+[\"'](rails|sinatra|grape|hanami|roda|padrino)[\"']", _read(os.path.join(base, "Gemfile")), re.M)
+            if g or os.path.exists(os.path.join(base, "config", "application.rb")):
+                why = f"{g.group(1) if g else 'rails'} (Gemfile)"
+        if not why and "Cargo.toml" in files:
+            x = _read(os.path.join(base, "Cargo.toml"))
+            if "[workspace]" in x or os.path.exists(os.path.join(base, "src", "main.rs")) or os.path.isdir(os.path.join(base, "src", "bin")):
+                why = "Rust program (Cargo.toml)"
+        if not why and "go.mod" in files:
+            why = _go_program(base)
+        if not why:
+            why = _py_backend(base, files)
+            tool = None if why else _py_backend(base, files, TOOLS_PY)
+            if tool:
+                tools.append((base, tool, []))
         if why and "package.json" in files and _is_workspace(base, files):
             apps = _js_apps(base)
             if apps:  # a workspace root (Nx, pnpm, Turbo, npm workspaces): index the server apps, not the frontends
@@ -224,6 +289,9 @@ def detect_services(top):
             # a parent that is itself a service already covers this folder
             if not any(base.startswith(f[0] + os.sep) for f in found):
                 found.append((base, why, []))
+    for t in tools:
+        if not any((f[0] + os.sep).startswith(t[0] + os.sep) or (t[0] + os.sep).startswith(f[0] + os.sep) for f in found):
+            found.append(t)
     if not found and _has_sources(top):
         found.append((top, "source files at the root", []))
     return found
@@ -243,13 +311,13 @@ def write_block(path, block):
 
 
 def hooks_dir(top):
-    r = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     return os.path.join(top, p) if p and not os.path.isabs(p) else p
 
 
 def git_hook_block(dirs, top):
-    rel = " ".join(shell_path(os.path.relpath(d, top)) for d in dirs)
+    rel = " ".join(shell_path(relpath(d, top)) for d in dirs)
     return (f"{GSTART} (rebuild the graphwine index in the background after a pull, merge, rebase or branch switch)\n"
             f'if command -v gw >/dev/null 2>&1; then\n'
             f'  ( cd "$(git rev-parse --show-toplevel)" && for d in {rel}; do gw index "$d" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 &\n'
@@ -259,10 +327,10 @@ def git_hook_block(dirs, top):
 def tracked_hooks(top, hd):
     """The hooks folder when it is part of the repo (core.hooksPath set to a committed folder such as .githooks):
     editing it would change hooks the whole team runs."""
-    rel = os.path.relpath(os.path.realpath(hd), os.path.realpath(top))
-    if rel.startswith("..") or rel == ".git" or rel.startswith(".git" + os.sep):
+    rel = relpath(os.path.realpath(hd), os.path.realpath(top))
+    if rel.startswith("..") or rel == ".git" or rel.startswith(".git/"):
         return None
-    r = subprocess.run(["git", "ls-files", "--", rel], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "ls-files", "--", rel], cwd=top, capture_output=True, text=True, encoding="utf-8")
     return rel if r.stdout.strip() else None
 
 
@@ -271,7 +339,7 @@ def keep_local(top, rel):
     r = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=top, capture_output=True)
     if r.returncode == 0:
         return
-    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     if r.returncode != 0 or not p:
         return
@@ -286,7 +354,7 @@ def keep_local(top, rel):
 
 def drop_local(top, rel):
     """Undo keep_local: take our line out of .git/info/exclude."""
-    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     if r.returncode != 0 or not p:
         return
@@ -343,9 +411,9 @@ def setup(dirs, args):
         svcs = detect_services(top)
     out = []
     if not svcs:
-        return "no Java or TypeScript/JavaScript sources found here; nothing to index"
+        return "no Java, TypeScript/JavaScript or Python sources found here; nothing to index"
     out.append("services:" + "".join(
-        f"\n  {os.path.relpath(d, top)}  ({why})" + (f"\n    with shared modules: {', '.join(os.path.relpath(l, top) for l in libs)}" if libs else "")
+        f"\n  {relpath(d, top)}  ({why})" + (f"\n    with shared modules: {', '.join(relpath(l, top) for l in libs)}" if libs else "")
         for d, why, libs in svcs))
     dirs = [d for d, _, _ in svcs]
     plan = [f"index {len(dirs)} service{'s' if len(dirs) > 1 else ''} (the index git-ignores itself)"]
@@ -364,7 +432,7 @@ def setup(dirs, args):
     for d, _, libs in svcs:
         t = time.time()
         con, n = build.ensure(d, libs=libs or None, force=args.force)
-        out.append(f"indexed {os.path.relpath(d, top)}: {n} files in {int((time.time() - t) * 1000)} ms")
+        out.append(f"indexed {relpath(d, top)}: {n} files in {int((time.time() - t) * 1000)} ms")
     if not args.no_claude_md:
         block = instructions(dirs, top)
         out.append(f"CLAUDE.md {write_block(os.path.join(top, 'CLAUDE.md'), block)}")
@@ -430,7 +498,7 @@ description: Set up graphwine, a code index that answers where code is, who call
 
 # Set up graphwine in this repo
 
-graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer call-graph questions (who calls this, what an endpoint reaches, what a change affects) in a few lines. It works next to grep, not instead of it.
+graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like, Python with FastAPI, Flask, Django, Celery and the like) so you can answer call-graph questions (who calls this, what an endpoint reaches, what a change affects) in a few lines. It works next to grep, not instead of it.
 
 1. Check that `gw` is installed: run `gw --help`. If it is missing, try `python3 -m graphwine --help` (`python -m graphwine --help` on Windows).
    If that works, graphwine is installed but pip's scripts folder is not on PATH: tell the user to add it (README, "If gw is not found") and stop, because the hooks setup adds need `gw` on PATH.
@@ -439,7 +507,7 @@ graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, T
    Don't install it yourself unless they ask.
 2. From the repo root, run `gw setup --dry-run`. It lists the backend services it found and what it will change.
    Check the list against the repo: each entry should be a backend service (its own server or Spring Boot app), not a frontend app or the whole repo when the repo holds several apps. If one is missing or wrong, pass the service folders yourself: `gw setup --dry-run path/one path/two`.
-   If the repo has no Java or TypeScript/JavaScript backend, tell the user graphwine can't help here yet and stop.
+   If the repo has no Java, TypeScript/JavaScript or Python code, tell the user graphwine can't help here yet and stop.
 3. Run `gw setup` (with the same folders, if you passed any). It:
    - indexes each service; the index lives in `<service>/.graphwine/` and git-ignores itself,
    - writes a gw instruction block into CLAUDE.md (and AGENTS.md if the repo has one), between graphwine markers,

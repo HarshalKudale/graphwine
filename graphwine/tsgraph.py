@@ -8,11 +8,12 @@ import glob
 import re
 from collections import defaultdict
 
-from . import node, ts
+from . import node, sfc, ts
 from .java import base_type, type_args
+from .paths import relpath
 
 EMPTY_M = {"locals": {}, "params": [], "calls": [], "name": "", "annots": []}
-TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 UNWRAP = {"Promise", "Observable", "PromiseLike", "Awaited", "Readonly", "Required", "Partial", "Mono"}
 ARRAY_ELEM = {"find", "findLast", "at", "pop", "shift"}
 ARRAY_SAME = {"filter", "slice", "sort", "concat", "reverse", "toSorted", "toReversed", "splice"}
@@ -131,14 +132,15 @@ class TSMixin:
                     if p.startswith(lr.rstrip("/") + "/"):
                         base, prefix = lr, [os.path.basename(lr.rstrip("/"))]
                         break
-            rel = os.path.relpath(os.path.dirname(p), base)
-            parts = prefix + [x.replace(".", "_") for x in rel.split(os.sep) if x not in (".", "")]
+            rel = relpath(os.path.dirname(p), base)
+            parts = prefix + [x.replace(".", "_") for x in rel.split("/") if x not in (".", "")]
             f["package"] = ".".join(parts + [ts.modname(p)])
-            f["modfqn"] = f["package"] + "." + ts.modname(p)
+            f["modfqn"] = f["package"] + "." + next((t["name"] for t in f["types"] if t["kind"] == "module"), ts.modname(p))
             if not any(t["kind"] == "module" for t in f["types"]):
                 continue
         self._spec = {}
         self._exp = {}
+        self.ts_autos()
         self.appconf = {}
         for p, f in self.tsfiles.items():
             if not self._lib_of[p] or not self.appconf:
@@ -146,7 +148,8 @@ class TSMixin:
                     self.appconf.setdefault(k, v)
         for p, f in self.tsfiles.items():
             ctx = {"lang": "ts", "tsmap": {}, "fnimp": {}, "valimp": {}, "objmap": {}, "modelmap": {}, "extimp": {},
-                   "modfqn": f["modfqn"], "routerfile": p}
+                   "modfqn": f["modfqn"], "routerfile": p, "sfcfile": bool(f.get("sfc")),
+                   "sfcown": bool(f.get("sfc")) and not f.get("exposes")}  # what a component declares is its own unless it exposes it
             for local, imported, spec in f["rawimports"]:
                 d = self.import_target(p, imported, spec)
                 self.bind(ctx, local, d)
@@ -160,7 +163,7 @@ class TSMixin:
             # top-level code only matters in the file that starts the server
             mod = next(t for t in f["types"] if t["kind"] == "module")
             if any(m["name"] == "<module>" for m in mod["methods"]):
-                main = any(c[0] in ("listen", "createServer", "bootstrapApplication") or
+                main = any(c[0] in ("listen", "createServer", "bootstrapApplication", "createApp", "createSSRApp", "createRoot", "hydrateRoot") and not f.get("sfc") or
                            (c[0] in ("create", "createApplicationContext", "createMicroservice") and c[1] == ["name", "NestFactory"])
                            for t in f["types"] for m in t["methods"] for c in m["calls"])
                 if not main:
@@ -205,6 +208,12 @@ class TSMixin:
             if cfg.get("baseUrl"):
                 bases.append(os.path.normpath(os.path.join(cfg["baseUrl"], spec)))
         hit = None
+        m = re.match(r"(\$lib|@|~|@@|~~)/(.+)", spec)
+        if m:  # the folders Vite, Nuxt and SvelteKit set up without a tsconfig in the repository
+            d = os.path.dirname(frm)
+            while len(d) >= len(self.root):
+                bases += [os.path.normpath(os.path.join(d, x, m.group(2))) for x in (("src/lib",) if m.group(1) == "$lib" else ("src", "app", "resources/js", "resources/assets/js", ""))]
+                d = os.path.dirname(d)
         for b in bases:
             cands = [b] + [b + e for e in TS_EXTS] + [os.path.join(b, "index" + e) for e in TS_EXTS]
             m = re.match(r"(.*)\.(js|jsx|mjs|cjs)$", b)
@@ -347,7 +356,32 @@ class TSMixin:
         imp = t["fnimp"].get(name)
         if imp:
             return self.lookup(imp[0], imp[1], argc)
-        return []
+        at = self._auto.get(name) if self.nuxt and name not in t["extimp"] else None
+        return self.lookup(at[0], at[1], argc) if at else []
+
+    def ts_autos(self):
+        """What a file can use without importing it: Nuxt's composables, utils and components, and components a Vue app registers."""
+        self.nuxt = any(os.path.exists(os.path.join(self.root, "nuxt.config" + e)) for e in (".ts", ".js", ".mjs"))
+        seen = defaultdict(set)
+        for p, f in self.tsfiles.items():
+            q = p.replace("\\", "/")
+            if f.get("sfc"):
+                cls = next((t for t in f["types"] if t["name"] == f["sfc"] and t["kind"] == "class"), None)
+                at = (f["package"] + "." + f["sfc"], "render") if cls else (f["modfqn"], f["sfc"])
+                names = {f["sfc"]}
+                m = re.search(r"/components/(.+)\.vue$", q)
+                if m:  # components/account/FollowButton.vue is <AccountFollowButton>
+                    full = ""
+                    for x in m.group(1).split("/"):
+                        x = sfc.pascal(re.sub(r"\.(client|server|global)$", "", x))
+                        full = x if x.startswith(full) else full + ("" if x == "Index" else x)
+                    names.add(full)
+                for x in names:
+                    seen[x].add(at)
+            elif self.nuxt and re.search(r"/(composables|utils|stores)/", q) and not ts.is_test_path(p):
+                for ex, local in f.get("exports", {}).items():
+                    seen[ex].add((f["modfqn"], local))
+        self._auto = {k: next(iter(v)) for k, v in seen.items() if len(v) == 1}
 
     def ts_member(self, fq, rbase, name, argc, ctx):
         """X.name() where X is a module namespace or an object of functions."""
@@ -710,6 +744,9 @@ class TSMixin:
             tr = dict(t, annots=self.ann_render(t["annots"], t))
             mr = dict(m, annots=self.ann_render(m["annots"], t))
             e = node.entry_for(tr, mr, self.appconf)
+            if e is None and (t["kind"] == "module" or t.get("sfcfile")):
+                e = sfc.entry(n["file"], n["short"] if t["kind"] == "module" else self.tsfiles[n["file"]].get("sfc") if m["name"] == "render" else "", self.tsfiles[n["file"]].get("sfc"), self.nuxt, self.tsfiles[n["file"]].get("objmembers", {}).get("actions")) \
+                    if n["file"] in self.tsfiles else None
             if e is None and m["name"] == "<module>":
                 e = ("main", "MAIN")
             if e is None and m["name"] == "<init>" and [c for c in m["calls"] if c[0] != "<init>"] and \
@@ -719,6 +756,16 @@ class TSMixin:
                 e = ("init", f"INIT {m['factory']} factory in {t['name']}")
             if e:
                 self.ts_entries[key] = e
+        for p, f in self.tsfiles.items():  # pages of a client-side router
+            for path, ref in f.get("pages", ()):
+                d = self.import_target(p, "default", ref[1]) if ref[0] == "imp" else self.name_in_file(p, ref[1], 0)
+                hits = self.lookup(d[1], d[2], -1) if d and d[0] == "fn" else self.lookup(d[1], "render", 0) if d and d[0] == "type" else []
+                k, at = hits[0][1] if hits else None, re.sub(r":(\w+)[?*+]?(?:\([^)]*\))?", r"{\1}", path)
+                had = self.ts_entries.get(k)
+                if had and had[1].startswith("PAGE ") and at not in had[1][5:].split(", "):  # one page, several paths
+                    self.ts_entries[k] = ("http", had[1] + ", " + at)
+                elif not had and k in self.nodes and self.nodes[k]["kind"] == "fn":
+                    self.ts_entries[k] = ("http", "PAGE " + at)
         # Express / Fastify / Koa: routes registered on routers, routers mounted under prefixes
         mounts_into = defaultdict(list)
         for p, f in self.tsfiles.items():
@@ -895,6 +942,14 @@ class TSMixin:
         """Calls from TS/JS code once externals are ruled out. Returns True when linked."""
         if r[0] == "none":
             hits = self.ts_bare(t, name, argc)
+            if not hits and name[:1].isupper():  # <Page/> where Page is a class component
+                fq = self.resolve_type(name, t)
+                hits = self.lookup(fq, "render", 0) if fq and self.types[fq]["kind"] != "module" else []
+            if not hits and t.get("sfcfile") and name[:1].isupper() and name in self._auto and name not in t["extimp"]:
+                hits = self.lookup(*self._auto[name], -1)
+                if hits:  # app.component(..) registers it somewhere, or a plugin does
+                    self.add_edge(key, hits[0][1], "call", line, "likely", cond)
+                    return True
             return self.ts_link(key, hits, line, cond, raw) if hits else False
         tt, c2 = self.typeof(r, t, m)
         fq = None
@@ -948,6 +1003,20 @@ class TSMixin:
         if len(w) > 2:
             return opts.get(w[2]) or "?"
         return raw[w[0]] if w[0] < len(raw) else "?"
+
+    def ts_refs(self):
+        """A function handed to another (a callback, a handler in an options object) breaks like a call when it changes."""
+        for key, n in list(self.nodes.items()):
+            m, t = n["m"], n["t"]
+            if m is None or t.get("lang") != "ts" or not m.get("refs"):
+                continue
+            own = {p[1].rstrip("?").lstrip(".") for p in m["params"]}
+            for nm, line in m["refs"]:
+                if nm in own or nm in t["valimp"] or nm in t["extimp"]:
+                    continue
+                for _, k in self.ts_bare(t, nm, -1)[:1]:
+                    if k != key and k in self.nodes and (key, k, "call") not in self.edges and self.nodes[k]["kind"] != "test":
+                        self.add_edge(key, k, "call", line, "likely", 1)
 
     def ts_wrappers(self):
         """Calls into a function that fetches the URL it was given: the caller is what calls that URL."""

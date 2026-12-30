@@ -154,7 +154,7 @@ def type_card(g, c, args, filetext, cmd_name="type"):
     nm = c["name"].split(".")[-1]
     an = [a[0] for a in json.loads(c["annots"])]
     table = next((a[1].get("name") or a[1].get("value") for a in json.loads(c["annots"])
-                  if a[0] in ("Table", "TableName", "Document", "Entity") and isinstance(a[1], dict) and (a[1].get("name") or a[1].get("value"))), None)
+                  if a[0] in ("Table", "TableName", "Document", "Entity", "__tablename__") and isinstance(a[1], dict) and (a[1].get("name") or a[1].get("value"))), None)
     ext = json.loads(c["ext"]) + json.loads(c["impl"])
     head = f"{c['kind']} {c['name']}  {g.path(c['file'], c['line'], c['end'])}"
     tags = [("@" + a) for a in an if a in ("Entity", "Table", "TableName", "Document", "Data", "Builder", "Getter", "Setter", "Value", "Embeddable", "MappedSuperclass")]
@@ -179,7 +179,7 @@ def type_card(g, c, args, filetext, cmd_name="type"):
                 lines.append(f"   from {x['name']} ({g.path(x['file'], short=True)}):")
             cur = x["id"]
             where = f":{ln}" if ln else ""
-            lines.append(f"    {where} {t} {n}" + (f" [{col}]" if col else "") + (f"  r{r} w{w}" if r or w else ""))
+            lines.append(f"    {where} " + (f"{n}: {t}" if x["file"].endswith(".py") and t else f"{n} {t}" if x["file"].endswith(".go") else f"{t} {n}".strip()) + (f" [{col}]" if col else "") + (f"  r{r} w{w}" if r or w else ""))
             data["fields"].append({"name": n, "type": t, "line": ln, "file": x["file"], "column": col, "reads": r, "writes": w, "declared_in": x["name"]})
     else:
         lines.append("  no fields")
@@ -228,7 +228,9 @@ def field_card(g, c, fname, args, filetext):
     for mode, word in (("w", "writes"), ("r", "reads")):
         us = sorted({(fn, line) for fn, m, line in acc if m == mode}, key=lambda u: (g.n[u[0]]["kind"] == "test", g.n[u[0]]["file"], u[1]))
         if not us:
-            lines.append(f"{word}: none found (gw sees getters, setters, record accessors and builders; direct field access is not tracked)" if mode == "w" else f"{word}: none found")
+            why = "" if mode == "r" else " (an attribute of an object whose type gw can't tell is not counted)" if x["file"].endswith((".py", ".go")) else \
+                " (gw sees getters, setters, record accessors and builders; direct field access is not tracked)"
+            lines.append(f"{word}: none found{why}")
             continue
         tests = [u for u in us if g.n[u[0]]["kind"] == "test"]
         main = [u for u in us if g.n[u[0]]["kind"] != "test"]

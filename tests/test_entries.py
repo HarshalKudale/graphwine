@@ -111,7 +111,7 @@ public class OrderController {
 
 
 def gw(root, *args):
-    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, text=True, encoding="utf-8")
     if r.returncode:
         raise AssertionError(r.stdout + r.stderr)
     return r.stdout
