@@ -19,6 +19,11 @@ MARK = "gw hook-run"
 CODE = (".java", ".kt", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".py", ".go", ".cs", ".php", ".rs", ".rb", ".rake")
 
 
+def is_code(path):
+    from . import declared   # here, so that the hook stays quick to start
+    return path.endswith(CODE) or declared.is_source(os.path.basename(path), os.path.dirname(path))
+
+
 def settings_path(scope, base=None):
     """user: ~/.claude/settings.json. project: .claude/settings.local.json, the per-person file Claude Code keeps out
     of git, so teammates without gw don't get hooks they can't run."""
@@ -144,7 +149,7 @@ def hook_run(kind):
     if kind == "edit":
         from .cli import find_root
         fp = os.path.join(cwd, ti.get("file_path") or "")
-        root = find_root(os.path.dirname(fp)) if fp.endswith(CODE) else None
+        root = find_root(os.path.dirname(fp)) if is_code(fp) else None
         if root:
             _refresh(root)
         return

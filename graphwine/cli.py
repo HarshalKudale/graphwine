@@ -74,6 +74,11 @@ class G:
             return " [test]"
         return ""
 
+    def declared(self, i):
+        """' (config/routes.rb:12)': where the route or schedule of an entry point is written."""
+        d = self.n[i]["tags"].get("decl")
+        return " (" + ", ".join(self.path(f, ln) for f, ln in d) + ")" if d else ""
+
     def nm(self, i):
         return f"{self.n[i]['name']} {i}{self.tag(i)}" + (" [reflection: callees hidden]" if self.n[i]["tags"].get("reflect") else "")
 
@@ -88,10 +93,10 @@ class G:
         rm = re.match(r"(?:([A-Za-z]+) +)?(/\S*)$", ref)
 
         def route(v):  # 'POST /login' for a handler labelled 'GET|POST /login, /signin', and /items for /items/
-            if not rm or v["kind"] != "entry" or g_kind(self, v) != "http":
+            if not rm or v["kind"] != "entry" or g_kind(self, v) not in ("http", "grpc"):
                 return False
-            verbs, paths = label_routes(v["label"])
-            return (not rm.group(1) or bool(verbs & {"ANY", rm.group(1).upper()})) and fits(rm.group(2).rstrip("/"), [p.rstrip("/") for p in paths])
+            paths = [p.rstrip("/") for verbs, p in label_routes(v["label"]) if p[:1] == "/" and (not rm.group(1) or verbs & {"ANY", rm.group(1).upper()})]
+            return fits(rm.group(2).rstrip("/"), paths)
 
         def route_as(how):
             def t(v):
@@ -101,9 +106,10 @@ class G:
             return t
         fits = lambda want, paths: want in paths
         # /orders/:id, /orders/<int:id>, /orders/[id] and /orders/12 are all /orders/{order_id}
-        shape = lambda p, num=False: "/".join("{}" if re.match(r"[:{<\[$*]", s) or num and s.isdigit() else s for s in p.split("?")[0].split("/"))
+        shape = lambda p, num=False: "/".join("{}" + re.sub(r".*\}", "", s) * (s[:1] == "{") if re.match(r"[:{<\[$*]", s) or num and s.isdigit() else s for s in p.split("?")[0].split("/"))
         tries = [
-            lambda v: v["label"] == ref or v["label"].endswith(" " + ref),
+            lambda v: v["label"] == ref or v["label"].endswith(" " + ref) or v["kind"] == "entry" and ", " in v["label"] and any(
+                p == ref or p.endswith(" " + ref) for p in v["label"].split(", ")),
             route_as(lambda want, paths: want in paths),
             route_as(lambda want, paths: shape(want) in [shape(p) for p in paths]),
             route_as(lambda want, paths: shape(want, True) in [shape(p) for p in paths]),
@@ -934,6 +940,7 @@ def _tree(g, i, side, depth, args):
                 lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}" + (f" {where(y, e)}" if side == "src" else ""))
                 continue
             seen.add(y)
+            dec = g.declared(y) if side == "src" else ""
             # interface method with one implementation: print both on one line, keep walking from the impl
             impls = [x for x in g.out[y] if x["kind"] == "dispatch"] if side == "dst" and g.n[y]["sub"] == "abstract" else []
             if len(impls) == 1 and impls[0]["dst"] not in seen:
@@ -942,7 +949,7 @@ def _tree(g, i, side, depth, args):
                 text = f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {where(z, e)}".rstrip()
                 y = z
             else:
-                text = f"{prefix}{g.nm(y)}{kind}{marks} {where(y, e)}".rstrip()
+                text = f"{prefix}{g.nm(y)}{dec}{kind}{marks} {where(y, e)}".rstrip()
             if d + 1 < depth:
                 lines.append(text)
                 rec(y, d + 1, prefix + "  ", e.get("req", frozenset()) if side == "src" else e.get("off", frozenset()))
@@ -964,6 +971,23 @@ def _tree(g, i, side, depth, args):
 
 
 CODE_LINES = 260
+AROUND = 10     # lines kept before a call in a long caller; half as many after it
+UP_LINES = 16   # `gw callers` without -d goes up to the entry points as long as the answer stays this short
+
+
+def up_depth(g, i, args, lim=UP_LINES):
+    """How far up to go when nobody said: as many levels as fit, at least one."""
+    if args.d is not None:
+        return args.d
+    best = 1
+    for d in range(2, 9):
+        ls, more = _tree(g, i, "src", d, args)
+        if len(ls) > lim:
+            break
+        best = d
+        if not more:
+            break
+    return best
 
 
 def path_code(g, i, side, depth, args):
@@ -972,12 +996,14 @@ def path_code(g, i, side, depth, args):
     out, left, names = [], CODE_LINES, []
     shared = set(around(g, i)) if side == "dst" else set()
     shared = shared if len(shared) > 2 else set()
-    dist, q, live = {i: 0}, deque([i]), set()
+    dist, q, live, at = {i: 0}, deque([i]), set(), defaultdict(set)
     reach = walk(g, i, side, depth)
     while q:
         x = q.popleft()
         for e in g.out[x] if side == "dst" else g.inn[x]:
             y = e[side]
+            if side == "src" and y in reach:
+                at[y] |= set(e.get("lines") or [e["line"]])
             if y in reach and y not in dist and y not in shared:
                 dist[y] = dist[x] + 1
                 q.append(y)
@@ -997,6 +1023,14 @@ def path_code(g, i, side, depth, args):
             continue
         if left <= 0:
             names.append(v["name"])
+            continue
+        near = [ln - v["line"] for ln in at[k] if ln and 0 <= ln - v["line"] < len(t)] if d else []
+        if near and len(t) > AROUND * 4:  # a long caller: its first line and what is around the calls
+            keep = sorted({0} | {x for ln in near for x in range(max(0, ln - AROUND), min(len(t), ln + AROUND // 2 + 1))})[:max(30, min(80, left))]
+            out.append(f"// {v['name']}  {g.path(v['file'], v['line'], v['end'])}, around the call")
+            for a, x in zip([-1] + keep, keep):
+                out += ["…"] * (x > a + 1) + [f"{v['line'] + x} {t[x].rstrip()}"]
+            left -= len(keep) + 1
             continue
         cap = max(30, min(80, left))
         out.append(f"// {v['name']}  {g.path(v['file'], v['line'], v['end'])}")
@@ -1101,6 +1135,19 @@ def cmd_importers(args):
     emit(args, data, "\n".join(lines))
 
 
+def _above(g, k, args, lim):
+    """Who calls a function that uses the class, up to the entry points, when that is short."""
+    if g.n[k]["kind"] == "entry":
+        return []
+    d = args.d if args.d is not None else 8
+    while d > 1:
+        ls, _ = _tree(g, k, "src", d - 1, args)
+        if args.d is not None or len(ls) <= lim:
+            return ["  " + x for x in ls if not re.match(r"\s*\d+ tests? in ", x) and "[test]" not in x]
+        d -= 1
+    return []
+
+
 def class_uses(g, args, c):
     """Who uses a class: functions that call its methods, query it or make one, what extends it, files that only import it."""
     own = set(g.members(c))
@@ -1137,8 +1184,10 @@ def class_uses(g, args, c):
     lines = [f"uses of class {c['name']}  {g.path(c['file'], c['line'], c['end'])}: {len(app)} functions, {len(tst)} tests"]
     shown, more = cap(app, args, 40)
     for k in shown:
-        lines.append(f"  {g.nm(k)}  {g.path(g.n[k]['file'], short=True)}  " +
+        lines.append(f"  {g.nm(k)}{g.declared(k)}  {g.path(g.n[k]['file'], short=True)}  " +
                      ", ".join(f"{m} " + ",".join(f":{x}" for x in sorted(set(ls))[:4]) for m, ls in sorted(uses[k].items(), key=lambda x: min(x[1] or [0]))[:8]))
+        if args.d is not None or len(shown) <= 12:
+            lines += _above(g, k, args, 6)
     if more:
         lines.append(more)
     subs = [x["name"] for x in g.c.values() if short in [re.sub(r"[<\[].*", "", b).split(".")[-1] for b in json.loads(x["ext"]) + json.loads(x["impl"])]]
@@ -1160,7 +1209,10 @@ def cmd_callers(args):
         return class_uses(g, args, c)
     ids = g.many(args.ref)
     lines, docs = [], []
+    asked = args.d
     for i in ids:
+        args.d = asked
+        args.d = up_depth(g, i, args)
         lines.append(f"callers of {g.nm(i)}" + (f" {g.n[i]['sig'][:90]}" if len(ids) > 1 else "") + (f" (depth {args.d})" if args.d > 1 else ""))
         t = tree(g, i, "src", args.d, args)
         lines += t if t else ["  none in the graph"]
@@ -1179,7 +1231,7 @@ def cmd_callers(args):
         docs[0]["remote_callers"] = rr
     if args.code:
         for i in ids[:3]:
-            lines += path_code(g, i, "src", args.d, args)
+            lines += path_code(g, i, "src", asked or 1, args)  # the way up is in the tree; its source only when asked for
     emit(args, docs[0] if len(docs) == 1 else docs, "\n".join(lines))
 
 
@@ -1278,7 +1330,7 @@ def cmd_trace(args):
     g = load(args)
     i = g.one(args.ref)
     v = g.n[i]
-    lines = [f"{g.nm(i)}  {g.path(v['file'], v['line'], short=True)}"] + tree(g, i, "dst", args.d, args)
+    lines = [f"{g.nm(i)}{g.declared(i)}  {g.path(v['file'], v['line'], short=True)}"] + tree(g, i, "dst", args.d, args)
     reach = walk(g, i, "dst", args.d)
     ext = defaultdict(set)
     for k in reach:
@@ -2292,7 +2344,7 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type; for a class, who uses it", ref, depth(1), norg, lambda p: (p.add_argument("--local", action="store_true", help="leave out other services"), p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree")))
+    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type; for a class, who uses it", ref, depth(None), norg, lambda p: (p.add_argument("--local", action="store_true", help="leave out other services"), p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree")))
     add("importers", cmd_importers, "files that import a file, module or class", lambda p: p.add_argument("target"))
     add("sites", cmd_sites, "every place to edit when a function changes: declarations, overrides, call sites with their code, tests",
         lambda p: p.add_argument("ref", nargs="+"), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))

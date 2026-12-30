@@ -226,6 +226,7 @@ class PhpMixin:
                     p = re.sub(r"\{(\w+)[:?][^{}]*\}", r"{\1}", p)
                     if hk in self.nodes:
                         labels[hk].append((verb, p))
+                        self.decl.setdefault(hk, []).append((t["file"], line))
                         if name:
                             self.php_named.setdefault(npre + name, hk)
         for k, m, t in fns:

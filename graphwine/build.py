@@ -12,7 +12,7 @@ import time
 import sys
 from collections import Counter, defaultdict, deque
 
-from . import csharp, golang, java, kotlin, node, php, py, recur, ruby, rust, spring, ts
+from . import csharp, declared, golang, java, kotlin, node, php, py, recur, ruby, rust, spring, ts
 from .csgraph import CsMixin
 from .gograph import GoMixin
 from .ktgraph import KtMixin
@@ -206,7 +206,7 @@ def discover(dirs):
             if "vendor" in subdirs and "Gemfile" in files:
                 subdirs.remove("vendor")
             for f in files:
-                if f.endswith((".java", ".kt", ".rs")) or ruby.is_source(f) and not re.search(r"[/\\]db[/\\](post_)?migrate([/\\]|$)", base) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) or csharp.is_source(f) or php.is_source(os.path.join(base, f))) and not migrations:
+                if f.endswith((".java", ".kt", ".rs")) or declared.is_source(f, base) or ruby.is_source(f) and not re.search(r"[/\\]db[/\\](post_)?migrate([/\\]|$)", base) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) or csharp.is_source(f) or php.is_source(os.path.join(base, f))) and not migrations:
                     p = os.path.join(base, f)
                     try:
                         st = os.stat(p)
@@ -246,6 +246,8 @@ def _rel(p, base):
 
 
 def extract(path, data):
+    if path.endswith((".proto", ".yml")):
+        return declared.extract(path, data)
     if path.endswith(".java"):
         return java.extract(path, data)
     if path.endswith(".py"):
@@ -479,6 +481,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
 
     def __init__(self, files, root, roots=(), check=lambda: None):
         self.root = root
+        self.decl = {}           # entry -> [(file, line)] of its route or schedule, when that is not next to the code
         self.check = check       # raises when a background build should give way
         self.types = {}          # fqn -> type dict (+ file ctx)
         self.simple = defaultdict(list)
@@ -528,6 +531,28 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
+        self.declare(files)
+
+    def declare(self, files):
+        """The HTTP route an RPC has in its .proto file, the time a job has in a schedule file, and where both stand."""
+        rpcs, jobs = defaultdict(list), {}
+        for p, _, f in files:
+            for s, name, line, http in f.get("rpcs", ()):
+                rpcs[f"GRPC {s}/{name}"].append((p, line, http))
+            for cls, when, line in f.get("jobs", ()):
+                jobs[f"JOB {cls}"] = (p, line, when)
+        for k, (kind, label) in list(self.entry.items()):
+            if len(rpcs.get(label, ())) == 1:
+                p, line, http = rpcs[label][0]
+                self.decl[k] = [(p, line)]
+                if http:
+                    label = ", ".join([label] + [f"{v} {u}" for v, u in http])
+            elif label in jobs:
+                p, line, when = jobs[label]
+                self.decl[k] = [(p, line)]
+                label += f" ({when})"
+            self.entry[k] = (kind, label)
+            self.nodes[k]["label"] = label
 
     @staticmethod
     def meta_annotations(files):
@@ -1741,7 +1766,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                         (i, k, n["name"], n["short"], n["kind"], n["sub"], n["sig"], n["ret"], json.dumps(n["params"]),
                          rel(n["file"]), n["line"], n["end"], cids.get(n["owner"], ""), n["pkg"], n["summary"], n["label"],
                          json.dumps(ents), layer.get(k, -1), x, y, fi, fo, n["hash"], n["loc"],
-                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), **({"rec": recs[k]} if k in recs else {}), **({"role": n["role"]} if n.get("role") else {}), "inherited": n.get("inherited", []),
+                         json.dumps({"tags": n["tags"], "throws": n["throws"], **({"iret": n["m"]["iret"]} if n.get("m") and n["m"].get("iret") else {}), **self.alt_bases(n), **({"rec": recs[k]} if k in recs else {}), **({"role": n["role"]} if n.get("role") else {}), **({"decl": [[rel(p), ln] for p, ln in dict.fromkeys(self.decl[k])][:4]} if k in self.decl else {}), "inherited": n.get("inherited", []),
                                      "reflect": self.reflective(n) and k not in self.refl})))
             try:
                 con.execute("insert into fts values(?,?,?,?,?,?)",

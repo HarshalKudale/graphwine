@@ -109,9 +109,9 @@ class RbMixin:
             if r[0] == "draw":
                 sub = next((x for q, x in self.rbfiles.items() if x.get("sub") == r[1]), None)
                 if sub and d < 5:
-                    out += self.rb_flat(sub["routes"], p, pre + r[2].rstrip("/"), "/".join(x for x in (md, r[3]) if x), "_".join(x for x in (nm, r[4]) if x), d + 1)
+                    out += self.rb_flat(sub["routes"], sub["path"], pre + r[2].rstrip("/"), "/".join(x for x in (md, r[3]) if x), "_".join(x for x in (nm, r[4]) if x), d + 1)
             else:
-                out.append([r[0], (pre + r[1]).rstrip("/") or "/", "/".join(x for x in (md, r[2]) if x), r[3], r[4], "_".join(x for x in (nm, r[5]) if x)])
+                out.append([r[0], (pre + r[1]).rstrip("/") or "/", "/".join(x for x in (md, r[2]) if x), r[3], r[4], "_".join(x for x in (nm, r[5]) if x), p])
         return out
 
     # ---------- constants ----------
@@ -335,11 +335,12 @@ class RbMixin:
         if not self.rbfiles:
             return
         labels = defaultdict(list)
-        for verb, path, ctl, act, line, name in self.rb_routes:
+        for verb, path, ctl, act, line, name, at in self.rb_routes:
             fq = self.rblow.get(re.sub(r"[/_\-]", "", ctl).lower() + "controller")
             hit = next((h for h in self.rb_look(fq, act, False)), None) if fq else None
             if hit and hit[1] in self.nodes:
                 labels[hit[1]].append((verb, path))
+                self.decl.setdefault(hit[1], []).append((at, line))
                 if name:
                     self.rb_named.setdefault(name, []).append((verb, hit[1]))
         for k, n in self.nodes.items():

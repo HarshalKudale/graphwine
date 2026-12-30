@@ -182,16 +182,20 @@ def parse_target(label):
 
 
 def label_routes(label):
-    """'GET|POST /login, /signin' -> ({'GET', 'POST'}, ['/login', '/signin']). A Flask or Django handler can serve
-    several verbs and paths; most labels have one of each."""
-    verbs, _, paths = (label or "").partition(" ")
-    return set(verbs.split("|")), [p for p in paths.split(", ") if p]
+    """'GET|POST /login, /signin, PUT /x' -> [({'GET', 'POST'}, '/login'), ({'GET', 'POST'}, '/signin'), ({'PUT'}, '/x')].
+    A handler can serve several verbs and paths; most labels have one of each."""
+    out, verbs = [], set()
+    for part in (label or "").split(", "):
+        v, _, path = part.rpartition(" ")
+        verbs = set(v.split("|")) if v else verbs
+        if path:
+            out.append((verbs, path))
+    return out
 
 
 def serves(label, verb, path):
     """Does the route `label` answer `verb path`? Placeholders match any segment."""
-    verbs, paths = label_routes(label)
-    return bool(verb in ("ANY", "HTTP") or verbs & {"ANY", verb}) and any(route_match(p, path) for p in paths)
+    return any((verb in ("ANY", "HTTP") or verbs & {"ANY", verb}) and route_match(p, path) for verbs, p in label_routes(label))
 
 
 def _segs(p):

@@ -80,8 +80,9 @@ The git hooks also only move that work earlier: after a pull, merge, rebase or b
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
-    gw callers FN -d 3        callers up to entry points, plus same-name calls the graph could not type, plus other services calling it over HTTP
-    gw callers FN --code      the same with the callers' source; gw trace takes it too and shows what writes first
+    gw callers FN             callers, on up to the entry points when that is short (-d N sets how far), with where each route or schedule is written;
+                              plus same-name calls the graph could not type, plus other services calling it over HTTP
+    gw callers FN --code      the same with the direct callers' source (around the call in a long one); gw trace takes it too and shows what writes first
     gw callers CLASS          who uses a class: calls to its methods, queries, new objects, subclasses (impact and tests take a class too)
     gw importers FILE|CLASS   files that import a file, module or class
     gw callees FN / trace FN  down to database, HTTP, queue and cache calls; trace goes on into the repo's other services over HTTP (--local stays)
