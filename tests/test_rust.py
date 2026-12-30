@@ -158,6 +158,7 @@ class RustTest(unittest.TestCase):
 
     def test_crate_name_reexport_and_sql(self):
         self.assertIn("api.serve", run(self.root, "trace", "main.main"))
+        self.assertIn("main.main", run(self.root, "callers", "Store::new"))
         self.assertIn("orders", run(self.root, "trace", "DELETE /api/orders/{id}"))
         self.assertNotIn("quiet", run(self.root, "callers", "slug"))  # a parameter named like a function
         self.assertNotIn("gen.rs", run(self.root, "find", "generated"))

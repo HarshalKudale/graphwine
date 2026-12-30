@@ -205,6 +205,30 @@ def php_cmds(tests, stop):
     return out
 
 
+def rb_cmds(tests, stop):
+    """tests: [(abs file, name, line)] -> rspec by file and line, Minitest by name."""
+    by = {}
+    for f, fn, ln in tests:
+        by.setdefault(_up(os.path.dirname(f), stop, ("Gemfile", ".rspec", "Rakefile"))[0] or stop, []).append((f, fn, ln))
+    out = []
+    for d, ts in sorted(by.items()):
+        spec = [t for t in ts if t[0].endswith("_spec.rb")]
+        if spec:
+            at = {}
+            for f, _, ln in spec:
+                at.setdefault(os.path.relpath(f, d), set()).add(ln)
+            few = len(spec) <= 12
+            pre = "bin/rspec" if os.path.exists(os.path.join(d, "bin", "rspec")) else "bundle exec rspec"
+            out.append(_cd(d, pre + " " + " ".join(shlex.quote(f + ("".join(f":{x}" for x in sorted(ls)) if few else "")) for f, ls in sorted(at.items())[:40])))
+        mini = [t for t in ts if not t[0].endswith("_spec.rb")]
+        rails = os.path.exists(os.path.join(d, "bin", "rails"))
+        for f in sorted({t[0] for t in mini})[:8]:
+            names = sorted({re.sub(r"\s+", "_", n if n.startswith("test_") else "test_" + n) for g, n, _ in mini if g == f})
+            flt = " -n " + shlex.quote("/^(" + "|".join(re.escape(n) for n in names) + ")$/") if len(names) <= 12 else ""
+            out.append(_cd(d, ("bin/rails test " if rails else "bundle exec ruby -Itest -Ilib ") + shlex.quote(os.path.relpath(f, d)) + flt))
+    return out
+
+
 def rs_cmds(tests, stop):
     """tests: [(abs file, function)] -> one `cargo test` per crate, and per file under tests/."""
     by = {}
@@ -247,7 +271,7 @@ def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts, py, go, cs, ph, rs = [], [], [], [], [], [], []
+    java, ts, py, go, cs, ph, rs, rb = [], [], [], [], [], [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -256,6 +280,8 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".rb"):
+            rb.append((f, v["short"], v["line"]))
         elif f.endswith(".rs"):
             rs.append((f, v["short"]))
         elif f.endswith(".php"):
@@ -271,4 +297,4 @@ def commands(g, test_ids):
             py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop) + php_cmds(ph, stop) + rs_cmds(rs, stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop) + php_cmds(ph, stop) + rs_cmds(rs, stop) + rb_cmds(rb, stop)

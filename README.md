@@ -13,6 +13,7 @@ Status: demo. Languages:
 - C#: ASP.NET controllers, minimal APIs with `MapGroup` prefixes, Razor Pages, SignalR hubs, hosted services, Azure functions; MediatR and MassTransit messages linked to their handlers; EF Core, Dapper, HttpClient; partial classes, LINQ, extension methods; xUnit, NUnit and MSTest. `.razor` and `.cshtml` markup is not read.
 - PHP: Laravel routes with their groups, prefixes, resources and named routes; Eloquent models, relations, scopes and builders; jobs, events, listeners, form requests, commands and facades; Symfony route attributes, commands, messages and events; Doctrine; PHPUnit and Pest files run through `php artisan test`. Blade and Twig templates are not read.
 - Rust: crates and workspaces, re-exports, `impl` blocks, traits, trait bounds and extension traits; types read through `Arc`, `Mutex`, `Option`, `Result` and extractors; axum routers with nesting, actix-web and Rocket route attributes and scopes, tonic services; sqlx queries; `cargo test` commands. Code that a macro generates is not seen.
+- Ruby: Rails routes (namespaces, nested and singular resources, concerns, `draw`), `before_action`, associations, scopes, model callbacks, concerns, `delegate`, jobs, mailers and rake tasks; Sidekiq; Sinatra; RSpec and Minitest, with tests linked to the routes they request. Ruby declares no types, so what a call is made on is worked out from assignments, associations and names; calls that rest on a name are marked `?`. ERB and Haml templates are not read.
 
 ## Install and set up a repo
 
@@ -42,7 +43,7 @@ pip installs `gw` into a scripts folder and warns when that folder is not on PAT
 Check with `gw --version`.
 
 Then in any repo, type `/graphwine` in Claude Code, or run `gw setup` yourself (`gw setup --dry-run` shows the plan first). It:
-- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries), Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies), Go and Rust programs, PHP apps (Laravel, Symfony, Slim), .NET solutions with a web or worker project, and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
+- finds the backend services: Spring Boot apps (one index per app module, with the shared modules it depends on as libraries), Python services (a `manage.py`, or FastAPI, Flask, Celery and the like among the dependencies), Go and Rust programs, PHP apps (Laravel, Symfony, Slim), Ruby apps (Rails, Sinatra, Hanami, Grape), .NET solutions with a web or worker project, and Node servers (NestJS, Express, Fastify, Koa, Hono; in an Nx, pnpm or Turbo workspace, only the apps that start a server),
 - indexes each one into `<service>/.graphwine/`, which git-ignores itself,
 - writes a gw instruction block into CLAUDE.md (and AGENTS.md if present), between graphwine markers,
 - adds the Claude Code hint hooks to `.claude/settings.local.json` (your own file, kept out of git),
@@ -125,7 +126,7 @@ and graphwine used the fewest tokens, calls and time on every question: 141K tok
 
 See `bench/python/README.md` for Python. Graded by an independent analyser (jedi) on two projects not used while writing the support, graphwine has 99% and 96% of the call pairs, Graphify 90% and 91%; Graphify reads many more languages.
 
-See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP and `bench/rust/README.md` for Rust. There is no independent referee in those, only the two graphs set against each other.
+See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and C#, `bench/php/README.md` for PHP, `bench/ruby/README.md` for Ruby and `bench/rust/README.md` for Rust. There is no independent referee in those, only the two graphs set against each other.
 On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
 

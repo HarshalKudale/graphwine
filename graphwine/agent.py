@@ -69,7 +69,7 @@ def _has_sources(d):
     from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith((".java", ".kt", ".cs", ".php", ".rs")) or is_source(f) or is_py(f) or is_go(f) for f in files):
+        if any(f.endswith((".java", ".kt", ".cs", ".php", ".rs", ".rb", ".rake")) or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
@@ -261,6 +261,10 @@ def detect_services(top):
             x = re.search(r'"(laravel/framework|laravel/lumen-framework|symfony/framework-bundle|symfony/runtime|slim/slim|laminas/laminas-mvc|cakephp/cakephp|api-platform/\w+)"',
                           _read(os.path.join(base, "composer.json")))
             why = f"{x.group(1)} (composer.json)" if x else None
+        if not why and "Gemfile" in files:
+            g = re.search(r"^\s*gem\s+[\"'](rails|sinatra|grape|hanami|roda|padrino)[\"']", _read(os.path.join(base, "Gemfile")), re.M)
+            if g or os.path.exists(os.path.join(base, "config", "application.rb")):
+                why = f"{g.group(1) if g else 'rails'} (Gemfile)"
         if not why and "Cargo.toml" in files:
             x = _read(os.path.join(base, "Cargo.toml"))
             if "[workspace]" in x or os.path.exists(os.path.join(base, "src", "main.rs")) or os.path.isdir(os.path.join(base, "src", "bin")):

@@ -38,7 +38,7 @@ def dotted(r):
 
 class KtMixin:
     def prep_kt(self, files):
-        self.ktfiles = {p: f for p, _, f in files if f.get("kt") and not f.get("cs") and not f.get("php") and not f.get("rs")}
+        self.ktfiles = {p: f for p, _, f in files if f.get("kt") and not f.get("cs") and not f.get("php") and not f.get("rs") and not f.get("rb")}
         self.kt_entries = {}
         self.kttop = defaultdict(list)    # (package, name) -> [file container fqn] of a top-level function or value
         self.ktext = defaultdict(list)    # name -> [(receiver type, container fqn, method)]
@@ -150,6 +150,8 @@ class KtMixin:
     def kt_typeof(self, r, ctx, m, depth=0):
         if depth > 14 or not r or ctx is None:
             return None, None
+        if ctx.get("rb"):
+            return self.rb_typed(r, ctx, m)
         if ctx.get("rs"):
             return self.rs_typeof(r, ctx, m, depth)
         if ctx.get("php"):

@@ -54,7 +54,7 @@
         <a class="btn primary" href="#start">Set up a repo</a>
         <a class="btn" href="demo/mall-admin.html">Open a live map</a>
       </div>
-      <p class="small">Python 3.9+ and git. Java, Kotlin, C#, Go, PHP, Python, Rust, TypeScript and JavaScript. Runs on your machine; the index lives in <code>.graphwine/</code> next to each service.</p>
+      <p class="small">Python 3.9+ and git. Java, Kotlin, C#, Go, PHP, Python, Ruby, Rust, TypeScript and JavaScript. Runs on your machine; the index lives in <code>.graphwine/</code> next to each service.</p>
     </div>
     <div class="term wrapped" role="group" aria-label="Example: gw impact">
       <div class="term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>macrozheng/mall</div>
@@ -344,6 +344,10 @@ not tracked here: the name in strings, SQL and config. For those: grep -rnw -e s
         <p>Laravel route groups, resources and named routes; Eloquent relations, scopes and builders; jobs, events, listeners and form requests. Symfony route attributes, commands and messages; Doctrine. PHPUnit tests linked to the routes they call.</p>
       </div>
       <div class="card">
+        <h3>Ruby</h3>
+        <p>Rails routes, filters, associations, scopes, model callbacks, concerns, jobs and mailers; Sidekiq, Sinatra and rake tasks. RSpec and Minitest tests linked to the routes they request.</p>
+      </div>
+      <div class="card">
         <h3>Rust</h3>
         <p>Crates and workspaces, re-exports, traits, trait bounds and extension traits; types read through <code>Arc</code>, <code>Option</code> and <code>Result</code>. axum routers with nesting, actix-web and Rocket routes, tonic services, sqlx queries.</p>
       </div>
@@ -395,7 +399,7 @@ done. Try: gw apis</pre></div>
     <h2>What it doesn't do yet</h2>
     <ul class="gaps">
       <li><code>gw config</code> reads Spring settings only.</li>
-      <li>Razor and Blazor markup (<code>.cshtml</code>, <code>.razor</code>), Blade and Twig templates are not read.</li>
+      <li>Razor and Blazor markup (<code>.cshtml</code>, <code>.razor</code>), Blade, Twig, ERB and Haml templates are not read.</li>
       <li>Direct field access (<code>this.name = x</code>) and Spring EL bean references such as <code>@el.check</code> are not tracked.</li>
       <li>Writes made by reflection are flagged, not resolved.</li>
       <li>Recursion bounds and costs are read from the code's shape, so they are estimates.</li>
