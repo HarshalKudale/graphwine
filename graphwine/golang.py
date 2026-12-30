@@ -10,10 +10,9 @@ import hashlib
 import os
 import re
 
-import tree_sitter_go as tsg
-from tree_sitter import Language, Parser
+from .grammar import Lazy
 
-_PARSER = Parser(Language(tsg.language()))
+_PARSER = Lazy("tree_sitter_go")
 MAX_CHAIN = 80
 BUILTINS = {"append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic", "print",
             "println", "real", "recover"}

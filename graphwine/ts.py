@@ -12,13 +12,11 @@ import hashlib
 import os
 import re
 
-import tree_sitter_typescript as tst
-from tree_sitter import Language, Parser
-
+from .grammar import Lazy
 from .java import MAX_CHAIN, concat_parts, is_guard
 
-_TS = Parser(Language(tst.language_typescript()))
-_TSX = Parser(Language(tst.language_tsx()))
+_TS = Lazy("tree_sitter_typescript", "language_typescript")
+_TSX = Lazy("tree_sitter_typescript", "language_tsx")
 
 EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 HTTP_VERBS = {"get", "post", "put", "delete", "patch", "all", "options", "head", "del"}

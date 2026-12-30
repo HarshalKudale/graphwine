@@ -8,11 +8,9 @@ import functools
 import hashlib
 import re
 
-import tree_sitter_java as tsj
-from tree_sitter import Language, Parser
+from .grammar import Lazy
 
-_LANG = Language(tsj.language())
-_PARSER = Parser(_LANG)
+_PARSER = Lazy("tree_sitter_java")
 
 TYPE_DECLS = {"class_declaration", "interface_declaration", "enum_declaration",
               "record_declaration", "annotation_type_declaration"}

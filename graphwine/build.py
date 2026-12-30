@@ -249,6 +249,17 @@ def extract(path, data):
     return ts.extract(path, data)
 
 
+EMPTY = {"package": "", "imports": [], "static_imports": [], "types": []}
+
+
+def _where(e):
+    """The file an exception came from."""
+    tb = e.__traceback__
+    while tb.tb_next:
+        tb = tb.tb_next
+    return tb.tb_frame.f_code.co_filename
+
+
 def _parse(path):
     """(path, packed data, why it could not be parsed) of one file."""
     try:
@@ -260,8 +271,11 @@ def _parse(path):
     try:
         data = extract(path, src)
     except Exception as e:  # one odd file must not take the whole index down
-        why = f"parser failed: {type(e).__name__}"
-        data = extract(path, b"")
+        if isinstance(e, ImportError) or os.path.basename(_where(e)) == "grammar.py":
+            why = f"no usable grammar for {os.path.splitext(path)[1]} files ({e}); reinstall graphwine with pip"
+        else:
+            why = f"parser failed: {type(e).__name__}"
+        data = EMPTY
     return path, zlib.compress(marshal.dumps(data), 1), why
 
 

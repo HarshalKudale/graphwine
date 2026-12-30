@@ -6,12 +6,10 @@ Extra expressions: ["or",a,b] (a ?: b) ["elem",rx] ["lam",receiver,function,i] (
 import hashlib
 import re
 
-import tree_sitter_kotlin as tsk
-from tree_sitter import Language, Parser
-
+from .grammar import Lazy
 from .java import _doc, _t, base_type
 
-_PARSER = Parser(Language(tsk.language()))
+_PARSER = Lazy("tree_sitter_kotlin")
 MAX_CHAIN = 120
 SCOPE_THIS = {"apply", "run", "with", "buildString", "buildList", "buildMap"}
 VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "webSocket", "sse"}

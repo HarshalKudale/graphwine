@@ -1899,7 +1899,7 @@ def cmd_stack(args):
         if rep[0]:
             lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
             rep[0] = 0
-    text = re.sub(r"\bat ([^\n]*?)\)? in ((?:[A-Za-z]:)?[^\n:]+\.cs):line (\d+)", lambda x: f"at {re.split(r'[(<\\[]', x.group(1))[0].strip() or 'f'} ({x.group(2)}:{x.group(3)}:1)", text)  # .NET
+    text = re.sub(r"\bat ([^\n]*?)\)? in ((?:[A-Za-z]:)?[^\n:]+\.cs):line (\d+)", lambda x: "at %s (%s:%s:1)" % (re.split(r"[(<\\[]", x.group(1))[0].strip() or "f", x.group(2), x.group(3)), text)  # .NET
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)

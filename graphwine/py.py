@@ -11,12 +11,10 @@ import hashlib
 import os
 import re
 
-import tree_sitter_python as tsp
-from tree_sitter import Language, Parser
-
+from .grammar import Lazy
 from .java import MAX_CHAIN
 
-_PY = Parser(Language(tsp.language()))
+_PY = Lazy("tree_sitter_python")
 
 VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "trace"}
 MOUNTS = {"include_router", "register_blueprint", "mount", "add_resource", "add_url_rule", "add_api_route", "add_route",

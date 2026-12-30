@@ -4,13 +4,11 @@ Extra expressions: ["group",receiver,path] (MapGroup) ["list",rx] (Select(x => .
 """
 import re
 
-import tree_sitter_c_sharp as tscs
-from tree_sitter import Language, Parser
-
+from .grammar import Lazy
 from .java import _doc, _t, base_type
 from .kotlin import blank
 
-_PARSER = Parser(Language(tscs.language()))
+_PARSER = Lazy("tree_sitter_c_sharp")
 MAX_CHAIN = 120
 TYPES = ("class_declaration", "record_declaration", "struct_declaration", "interface_declaration", "enum_declaration", "record_struct_declaration")
 TEST_ATTRS = {"Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod", "SkippableFact", "SkippableTheory"}
@@ -341,9 +339,10 @@ class _Body:
                 continue
             kids = []
             c0 = n.child_by_field_name("condition") if ty in ("if_statement", "conditional_expression", "while_statement") else None
-            for i, c in enumerate(n.named_children):
+            named = [n.child_by_field_name(f) for f in ("type", "name", "returns")]
+            for c in n.named_children:
                 if c.type in ("modifier", "type_argument_list", "predefined_type", "implicit_type", "attribute_list") or \
-                        n.field_name_for_named_child(i) in ("type", "name", "returns"):
+                        c in named:
                     continue
                 guard = c0 is not None and c != c0 or ty in ("catch_clause", "switch_section", "switch_expression_arm") or \
                     ty == "binary_expression" and c == n.child_by_field_name("right") and any(x.type in ("&&", "||", "??") for x in n.children)
