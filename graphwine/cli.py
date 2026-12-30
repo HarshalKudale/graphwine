@@ -676,7 +676,7 @@ def cmd_src(args):
 
 def full_sig(v):
     """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
-    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go")) or not v.get("params") and "(" not in v["sig"]:
+    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs")) or not v.get("params") and "(" not in v["sig"]:
         return v["sig"]
     from .build import ts_param
     head = v["sig"].split("(", 1)[0]
@@ -733,7 +733,7 @@ def cmd_ls(args):
         ext = json.loads(c["ext"]) + json.loads(c["impl"])
         out.append(f"{c['kind']} {c['name']}" + (f" : {', '.join(ext)}" if ext else "") + (f"  {an}" if an else "") +
                    f"  {g.path(c['file'], c['line'], c['end'])}")
-        ts_ = not c["file"].endswith((".java", ".kt"))
+        ts_ = not c["file"].endswith((".java", ".kt", ".cs"))
         if args.fields or (ts_ and not c["nfn"] and c["kind"] in ("class", "interface")):
             fl = json.loads(c["fields"]).items()
             if fl and not (c["file"].endswith(".py") and c["name"].endswith(".Meta") and not args.fields):
@@ -1677,7 +1677,7 @@ def cmd_apis(args):
     rows = []
     for e in es:
         v = g.n[e["id"]]
-        if v["file"].endswith((".java", ".kt")):
+        if v["file"].endswith((".java", ".kt", ".cs")):
             ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
         elif v["file"].endswith(".go"):
             ps = ", ".join(f"{p[1]} {p[0]}" for p in v["params"] if not re.search(r"\b(ResponseWriter|http\.Request|\w*Ctx|Context)$", p[0]))
@@ -1868,7 +1868,7 @@ def cmd_stack(args):
     text = go_trace(py_trace(text))
     # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
     fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
-    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go)):(\d+)(?::\d+)?\)?")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
     def node_file(p):
@@ -1899,6 +1899,7 @@ def cmd_stack(args):
         if rep[0]:
             lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
             rep[0] = 0
+    text = re.sub(r"\bat ([^\n]*?)\)? in ((?:[A-Za-z]:)?[^\n:]+\.cs):line (\d+)", lambda x: f"at {re.split(r'[(<\\[]', x.group(1))[0].strip() or 'f'} ({x.group(2)}:{x.group(3)}:1)", text)  # .NET
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)
@@ -2058,7 +2059,7 @@ def cmd_stack(args):
         top, tl = frames[-1]
         tv = g.n[top]
         txt = _filetext(g, tv["file"])
-        if not tv["file"].endswith((".java", ".kt")):  # skip the rest of the failing statement
+        if not tv["file"].endswith((".java", ".kt", ".cs")):  # skip the rest of the failing statement
             depth = 0
             for k in range(tl - 1, min(tv["end"], len(txt))):
                 depth += txt[k].count("(") + txt[k].count("{") + txt[k].count("[") - txt[k].count(")") - txt[k].count("}") - txt[k].count("]")

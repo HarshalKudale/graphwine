@@ -69,7 +69,7 @@ def _has_sources(d):
     from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith((".java", ".kt")) or is_source(f) or is_py(f) or is_go(f) for f in files):
+        if any(f.endswith((".java", ".kt", ".cs")) or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
@@ -201,6 +201,16 @@ def _spring_apps(root):
     return apps
 
 
+def _dotnet_app(base, files, whole):
+    """A solution with a web, worker or function project in it, or such a project on its own."""
+    for b, subdirs, fs in os.walk(base):
+        subdirs[:] = [s for s in subdirs if s not in SKIP and s != "obj" and not s.startswith(".")] if whole else []
+        for f in fs:
+            if f.endswith(".csproj") and re.search(r"Sdk\.(Web|Worker)|Microsoft\.(AspNetCore\.App|NET\.Sdk\.Functions|Azure\.Functions)", _read(os.path.join(b, f))):
+                return f"ASP.NET ({next((x for x in files if x.endswith(('.sln', '.slnx'))), f)})"
+    return None
+
+
 def libs_for(d, top):
     """Library modules a given service folder depends on, when it is a module of a multi-module JVM build."""
     for base in {top, os.path.dirname(d)}:
@@ -244,6 +254,9 @@ def detect_services(top):
             hit = [d for d in BACKEND_JS if d in deps]
             if hit:
                 why = f"{hit[0]} (package.json)"
+        sln = [f for f in files if f.endswith((".sln", ".slnx"))]
+        if not why and (sln or any(f.endswith(".csproj") for f in files)):
+            why = _dotnet_app(base, files, bool(sln))
         if not why and "go.mod" in files:
             why = _go_program(base)
         if not why:

@@ -165,6 +165,27 @@ def py_cmds(tests, stop):
     return out
 
 
+def cs_cmds(tests, stop):
+    """tests: [(abs file, class, method)] -> one `dotnet test` per test project."""
+    by = {}
+    for f, cls, fn in tests:
+        d = os.path.dirname(f)
+        while True:
+            pj = [x for x in os.listdir(d) if x.endswith(".csproj")] if os.path.isdir(d) else []
+            if pj or os.path.abspath(d) == os.path.abspath(stop) or os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        by.setdefault((d, pj[0] if pj else ""), []).append(f"{cls}.{fn}")
+    out = []
+    for (d, pj), names in sorted(by.items()):
+        names = sorted(set(names))
+        if len(names) > 12:
+            names = sorted({n.rpartition(".")[0] + "." for n in names})
+        rel = os.path.relpath(os.path.join(d, pj), stop)
+        out.append(_cd(stop, f"dotnet test {shlex.quote(rel)} --filter " + shlex.quote("|".join("FullyQualifiedName~" + n for n in names))))
+    return out
+
+
 def go_cmds(tests, stop):
     """tests: [(abs file, type or '', function)] -> [command], one per package, with the build tags its files ask for."""
     groups = {}
@@ -197,7 +218,7 @@ def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts, py, go = [], [], [], []
+    java, ts, py, go, cs = [], [], [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -206,6 +227,9 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".cs"):
+            cls, _, meth = v["name"].rpartition(".")
+            cs.append((f, cls.split(".")[-1], meth))
         elif f.endswith(".go"):
             c = g.c.get(v["owner"])
             go.append((f, "" if not c or c["kind"] in ("module", "test") and c["line"] == 1 else c["name"], v["short"]))
@@ -214,4 +238,4 @@ def commands(g, test_ids):
             py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop)

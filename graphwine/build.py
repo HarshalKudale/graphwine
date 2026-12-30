@@ -11,7 +11,8 @@ import time
 import sys
 from collections import Counter, defaultdict, deque
 
-from . import golang, java, kotlin, node, py, recur, spring, ts
+from . import csharp, golang, java, kotlin, node, py, recur, spring, ts
+from .csgraph import CsMixin
 from .gograph import GoMixin
 from .ktgraph import KtMixin
 from .java import base_type, type_args
@@ -171,10 +172,17 @@ def _frontend(base):
         return False
 
 
+def _dotnet(d):
+    try:
+        return any(f.endswith((".sln", ".slnx", ".csproj")) for f in os.listdir(d))
+    except OSError:
+        return False
+
+
 def discover(dirs):
     out = {}
     for d, lib in dirs:
-        backend = any(os.path.exists(os.path.join(d, x)) for x in OTHER_ROOTS)
+        backend = any(os.path.exists(os.path.join(d, x)) for x in OTHER_ROOTS) or _dotnet(d)
         for base, subdirs, files in os.walk(d):
             if backend and base != d and "package.json" in files and _frontend(base):
                 subdirs[:] = []
@@ -183,12 +191,12 @@ def discover(dirs):
                 subdirs[:] = []
                 continue
             subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS and not s.startswith(".")]
-            migrations = re.search(r"[/\\](migrations|alembic)([/\\]versions)?$", base) is not None  # generated history, not the app
+            migrations = re.search(r"[/\\](migrations|Migrations|alembic)([/\\]versions)?$", base) is not None  # generated history, not the app
             web = re.search(r"[/\\](resources|webapp" + ("|static|assets|public" if backend else "") + r")([/\\]|$)", base[len(d):]) is not None
             if "vendor" in subdirs and (os.path.exists(os.path.join(base, "vendor", "modules.txt")) or "go.mod" in files):
                 subdirs.remove("vendor")
             for f in files:
-                if f.endswith((".java", ".kt")) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) and not migrations):
+                if f.endswith((".java", ".kt")) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) or csharp.is_source(f)) and not migrations:
                     p = os.path.join(base, f)
                     try:
                         st = os.stat(p)
@@ -234,9 +242,45 @@ def extract(path, data):
         return py.extract(path, data)
     if path.endswith(".kt"):
         return kotlin.extract(path, data)
+    if path.endswith(".cs"):
+        return csharp.extract(path, data)
     if path.endswith(".go"):
         return golang.extract(path, data)
     return ts.extract(path, data)
+
+
+def _parse(path):
+    """(path, packed data, why it could not be parsed) of one file."""
+    try:
+        with open(path, "rb") as fh:
+            src = fh.read()
+    except OSError as e:  # try again next time: fixing permissions doesn't change a file's time
+        return path, None, e.strerror or "can't be read"
+    why = None
+    try:
+        data = extract(path, src)
+    except Exception as e:  # one odd file must not take the whole index down
+        why = f"parser failed: {type(e).__name__}"
+        data = extract(path, b"")
+    return path, zlib.compress(marshal.dumps(data), 1), why
+
+
+def _parse_all(paths, size):
+    """Parse files, on several cores when there is enough to do to pay for starting them."""
+    n = min(8, os.cpu_count() or 1)
+    if n > 1 and size > 3_000_000 and not os.environ.get("GW_ONE_CORE"):
+        done = set()
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(n) as ex:
+                for r in ex.map(_parse, paths, chunksize=max(1, min(40, len(paths) // (n * 4)))):
+                    done.add(r[0])
+                    yield r
+            return
+        except (OSError, ImportError, RuntimeError):  # no semaphores or no processes here (some sandboxes), or a worker died
+            paths = [p for p in paths if p not in done]
+    for p in paths:
+        yield _parse(p)
 
 
 def ensure(root, libs=None, force=False, quiet=False):
@@ -257,22 +301,17 @@ def ensure(root, libs=None, force=False, quiet=False):
         con.execute("delete from files where path=?", (p,))
     row = con.execute("select v from meta where k='skipped'").fetchone()
     skipped = {p: why for p, why in (json.loads(row[0]) if row else {}).items() if p in on_disk and p not in changed}
-    for p in list(changed):
+    unread = set()
+    for p, data, why in _parse_all(list(changed), sum(on_disk[p][1] for p in changed)):
         m, s, lib = on_disk[p]
-        try:
-            with open(p, "rb") as fh:
-                src = fh.read()
-        except OSError as e:  # try again next time: fixing permissions doesn't change a file's time
-            skipped[p] = e.strerror or "can't be read"
-            changed.remove(p)
+        if why:
+            skipped[p] = why
+        if data is None:
+            unread.add(p)
             con.execute("delete from files where path=?", (p,))
             continue
-        try:
-            data = extract(p, src)
-        except Exception as e:  # one odd file must not take the whole index down
-            skipped[p] = f"parser failed: {type(e).__name__}"
-            data = extract(p, b"")
-        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, zlib.compress(marshal.dumps(data), 1)))
+        con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, data))
+    changed = [p for p in changed if p not in unread]
     con.execute("insert or replace into meta values('skipped', ?)", (json.dumps(skipped),))
     if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
         con.commit()
@@ -308,7 +347,9 @@ def expand_annots(annots, meta, depth=0):
     return out
 
 
-class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
+class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
+    _rt = _sups = None   # caches, once the class hierarchy is known
+
     def __init__(self, files, root, roots=()):
         self.root = root
         self.types = {}          # fqn -> type dict (+ file ctx)
@@ -320,10 +361,11 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
         self.prep_py(files, self._roots)
         self.prep_go(files, self._roots)
         self.prep_kt(files)
+        self.prep_cs(files)
         meta = self.meta_annotations(files)
         for path, lib, f in files:
             lang = f.get("lang")
-            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else kotlin.is_test_path(os.path.relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
+            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else csharp.is_test_path(os.path.relpath(path, root)) if f.get("cs") else kotlin.is_test_path(os.path.relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
@@ -340,11 +382,13 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
         self.ext_supers = {}      # fqn -> external super names
         self.resolve_supers()
         self.go_satisfy()
+        self._rt, self._sups = {}, {}
         self.make_nodes()
         self.ts_find_entries()
         self.py_find_entries()
         self.go_find_entries()
         self.kt_find_entries()
+        self.cs_find_entries()
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
@@ -367,6 +411,14 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
     def resolve_type(self, name, ctx):
         if not name:
             return None
+        if self._rt is None or ctx is None or ctx.get("lang"):
+            return self._resolve_type(name, ctx)
+        k = (name, ctx["fqn"])
+        if k not in self._rt:
+            self._rt[k] = self._resolve_type(name, ctx)
+        return self._rt[k]
+
+    def _resolve_type(self, name, ctx):
         if ctx is not None and ctx.get("lang") == "py":
             return self.py_type(name, ctx)
         if ctx is not None and ctx.get("lang") == "go":
@@ -404,6 +456,10 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                     if imp.endswith(".*") and imp[:-2] + "." + head in self.types:
                         cand = imp[:-2] + "." + head
                         break
+            if cand is None and ctx.get("cs") and rest:  # Users.Helper, from a namespace next to this one
+                for p in [ctx["pkg"]] + [i[:-2] for i in ctx["imports"]]:
+                    if p + "." + raw in self.types:
+                        return p + "." + raw
             if cand is None:
                 c = (ctx["pkg"] + "." if ctx["pkg"] else "") + head
                 if c in self.types:
@@ -439,6 +495,13 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                 self.subs[r].add(fqn)
 
     def supers(self, fqn):
+        if self._sups is None:
+            return self._supers(fqn)
+        if fqn not in self._sups:
+            self._sups[fqn] = self._supers(fqn)
+        return self._sups[fqn]
+
+    def _supers(self, fqn):
         seen, q, out = {fqn}, deque(self.sup.get(fqn, [])), []
         while q:
             s = q.popleft()
@@ -486,7 +549,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
         self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = not spring.is_mapstruct(t) and (not t.get("lang") and spring.is_repo_iface(t, ext) or (not t.get("lang") and
+            self.repo[fqn] = not t.get("cs") and not spring.is_mapstruct(t) and (not t.get("lang") and spring.is_repo_iface(t, ext) or (not t.get("lang") and
                 t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
                 and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"])))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
@@ -538,6 +601,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                     sig = ("async " if "async" in m["mods"] else "") + py.signature(shown, m["params"], m["ret"])
                 elif t.get("lang") == "go":
                     sig = golang.signature(shown, m)
+                elif t.get("cs"):
+                    sig = csharp.signature(shown, m)
                 elif t.get("kt"):
                     sig = kotlin.signature(shown, m)
                 else:
@@ -727,7 +792,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                 continue
             exact = [x for x in ms if argc < 0 or len(x[0]["params"]) == argc or
                      (x[0]["params"] and x[0]["params"][-1][0].endswith("...") and argc >= len(x[0]["params"]) - 1)]
-            best = exact or ([] if name == "<init>" and not self.types.get(c, {}).get("lang") else ms)
+            best = exact or ([] if name == "<init>" and not self.types.get(c, {}).get("lang") and not self.types.get(c, {}).get("kt") else ms)
             break
         self._lk[ck] = best
         return best
@@ -935,6 +1000,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
             return self.py_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {})
         if t.get("lang") == "go":
             return self.go_resolve(key, t, m, name, r, line, cond, list(args), opts)
+        if t.get("cs") and self.cs_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {}):
+            return True
         if t.get("kt"):
             done = self.kt_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), opts, names)
             if done is not None:
@@ -1161,19 +1228,20 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                 m, t = n["m"], n["t"]
                 if m is None or t["test"] or n["kind"] != "fn":
                     continue
-                e = {"py": self.py_entries, "go": self.go_entries}.get(t.get("lang"), self.ts_entries).get(k) if t.get("lang") else self.kt_entries.get(k) or self.spring_entry(t, m)
+                e = {"py": self.py_entries, "go": self.go_entries}.get(t.get("lang"), self.ts_entries).get(k) if t.get("lang") else self.cs_entries.get(k) if t.get("cs") else self.kt_entries.get(k) or self.spring_entry(t, m)
                 if e and e[0] == "http":
-                    self._routes.append((k, e[1]))
-        for k, lab in self._routes:
-            vs, _, paths = lab.partition(" ")
-            if verb and not {verb, "ANY"} & set(vs.split("|")):
-                continue
-            for path in paths.split(", "):
-                pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*|:[A-Za-z_]\w*(?:\\\?)?", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
-                # the most literal route wins: /users/me over /users/{id}
-                rank = (-len(re.findall(r"\{|\*|/:", path)), len(path))
-                if re.match(pat, url) and (best is None or rank > best[1]):
-                    best = (k, rank)
+                    vs = ""
+                    for path in e[1].split(", "):  # "GET /a, /b", or "GET /a, POST /a" for a method with both
+                        x = re.match(r"([A-Z|]+) (.*)$", path)
+                        if x:
+                            vs, path = x.groups()
+                        pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*|:[A-Za-z_]\w*(?:\\\?)?", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
+                        # the most literal route wins: /users/me over /users/{id}
+                        self._routes.append((k, set(vs.split("|")), re.compile(pat, re.I if t.get("cs") else 0),
+                                             (-len(re.findall(r"\{|\*|/:", path)), len(path))))
+        for k, vs, pat, rank in self._routes:
+            if (not verb or verb in vs or "ANY" in vs) and (best is None or rank > best[1]) and pat.match(url):
+                best = (k, rank)
         return best[0] if best else None
 
     def link(self, key, hits, line, conf, cond, via=None):
@@ -1237,6 +1305,12 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                     n["kind"], n["label"] = "entry", e[1]
                     self.entry[key] = e
                 continue
+            if t.get("cs"):
+                e = self.cs_entries.get(key)
+                if e:
+                    n["kind"], n["label"] = "entry", e[1]
+                    self.entry[key] = e
+                continue
             e = self.kt_entries.get(key) or self.spring_entry(t, m)
             override = "Override" in n["tags"] or "override" in m["mods"]
             ext = self.all_ext_supers(t["fqn"]) if override or m["name"] in ("run", "afterPropertiesSet") else set()
@@ -1278,6 +1352,9 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin):
                     out[(a, b)].add(nm)
             elif f.get("lang") == "go":
                 for a, b, nm in self.go_file_imports(path, f):
+                    out[(a, b)].add(nm)
+            elif f.get("cs"):
+                for a, b, nm in self.cs_file_imports(path, f):
                     out[(a, b)].add(nm)
             elif f.get("lang") == "ts":
                 for _, name, spec in f["rawimports"]:

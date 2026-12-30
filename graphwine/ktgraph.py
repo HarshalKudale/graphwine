@@ -6,10 +6,19 @@ from collections import defaultdict
 from .java import base_type, type_args
 
 SAME = {"let", "also", "takeIf", "takeUnless", "use", "apply", "run", "with"}
-ITEMS = {"List", "Set", "Collection", "Iterable", "Array", "ArrayList", "HashSet", "Sequence", "Flow", "Page", "Slice", "SizedIterable", "Flux", "Stream", "Optional", "Mono"}
-PICK = {"first", "last", "single", "find", "firstOrNull", "lastOrNull", "singleOrNull", "get", "getOrNull", "elementAt", "random", "maxBy", "minBy",
+MAPS = ("Map", "Dictionary")
+ITEMS = {"IEnumerable", "IQueryable", "ICollection", "IList", "IReadOnlyList", "IReadOnlyCollection", "ISet", "DbSet", "IOrderedEnumerable",
+         "IOrderedQueryable", "IIncludableQueryable", "IAsyncEnumerable", "Queue", "Stack", "ConcurrentBag", "Mock",
+         "List", "Set", "Collection", "Iterable", "Array", "ArrayList", "HashSet", "Sequence", "Flow", "Page", "Slice", "SizedIterable", "Flux", "Stream", "Optional", "Mono"}
+WRAPS = {"Value", "Object", "CurrentValue", "Result", "Current", "Message"}   # Lazy<T>.Value, Mock<T>.Object, IOptions<T>.Value
+PICK = {"First", "FirstOrDefault", "Single", "SingleOrDefault", "Last", "LastOrDefault", "Find", "ElementAt", "ElementAtOrDefault", "MaxBy", "MinBy", "Dequeue", "Pop", "Peek",
+        "FirstAsync", "FirstOrDefaultAsync", "SingleAsync", "SingleOrDefaultAsync", "LastAsync", "LastOrDefaultAsync", "FindAsync", "ElementAtAsync",
+        "first", "last", "single", "find", "firstOrNull", "lastOrNull", "singleOrNull", "get", "getOrNull", "elementAt", "random", "maxBy", "minBy",
         "maxByOrNull", "minByOrNull", "removeAt", "orElse", "orElseThrow", "orElseGet", "orNull", "awaitSingle", "awaitSingleOrNull", "awaitFirst", "block", "max", "min", "removeFirst"}
-KEEP = {"filter", "filterNot", "filterNotNull", "sortedBy", "sortedByDescending", "sorted", "sortedWith", "reversed", "take", "drop", "distinct", "distinctBy", "toList",
+KEEP = {"Where", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Include", "ThenInclude", "AsNoTracking", "AsTracking", "AsQueryable", "AsEnumerable", "ToList",
+        "ToListAsync", "ToArray", "ToArrayAsync", "ToHashSet", "Skip", "Take", "Distinct", "DistinctBy", "Concat", "Union", "Except", "Intersect", "Reverse", "AsSplitQuery",
+        "IgnoreQueryFilters", "AsReadOnly", "Append", "Prepend", "SkipWhile", "TakeWhile", "ConfigureAwait", "AsAsyncEnumerable", "FindAll", "DefaultIfEmpty",
+        "filter", "filterNot", "filterNotNull", "sortedBy", "sortedByDescending", "sorted", "sortedWith", "reversed", "take", "drop", "distinct", "distinctBy", "toList",
         "toSet", "toMutableList", "toMutableSet", "asSequence", "asFlow", "asIterable", "onEach", "takeWhile", "dropWhile", "plus", "minus", "shuffled", "ifEmpty", "orEmpty",
         "toTypedArray", "requireNoNulls", "collectList", "limit"}
 TABLES = {"Table", "IntIdTable", "LongIdTable", "UUIDTable", "IdTable", "CompositeIdTable"}
@@ -23,9 +32,13 @@ COMMON = {"add", "get", "set", "put", "remove", "contains", "map", "filter", "fo
           "async", "await", "emit", "collect", "respond", "receive", "header", "info", "debug", "warn", "error", "trace", "append", "write", "read", "insert", "select", "replace"}
 
 
+def dotted(r):
+    return r[1] if r[0] == "name" else dotted(r[1]) + "." + r[2] if r[0] == "field" else "?"
+
+
 class KtMixin:
     def prep_kt(self, files):
-        self.ktfiles = {p: f for p, _, f in files if f.get("kt")}
+        self.ktfiles = {p: f for p, _, f in files if f.get("kt") and not f.get("cs")}
         self.kt_entries = {}
         self.kttop = defaultdict(list)    # (package, name) -> [file container fqn] of a top-level function or value
         self.ktext = defaultdict(list)    # name -> [(receiver type, container fqn, method)]
@@ -69,10 +82,12 @@ class KtMixin:
         return cs if len(cs) < 2 else sorted(cs, key=lambda c: -len(os.path.commonprefix([self.types[c]["file"], ctx["file"]])))
 
     def kt_elem(self, tt, c):
+        if tt and tt.endswith(("[]", "...")):
+            return re.sub(r"(\[\]|\.\.\.)$", "", tt), c
         b, a = base_type(tt or ""), type_args(tt or "")
         if b in ITEMS and a:
             return a[0], c
-        if b.endswith("Map") and len(a) == 2:
+        if b.endswith(MAPS) and len(a) == 2:
             return None, None
         return None, None
 
@@ -95,6 +110,8 @@ class KtMixin:
         if m.get("ext"):
             hits = self.kt_on(m["ext"], ctx, name, argc, ctx)
         enc = ctx["fqn"]
+        for si in ctx["static_imports"] if ctx.get("cs") else ():
+            hits = hits or self.lookup(self.resolve_type(si[:-2], ctx) or "", name, argc)
         while not hits:
             hits = self.lookup(enc, name, argc)
             if "." not in enc[len(ctx["pkg"]) + 1:]:
@@ -140,9 +157,19 @@ class KtMixin:
         if k == "or":
             a = self.kt_typeof(r[1], ctx, m, depth + 1)
             return a if a[0] else self.kt_typeof(r[2], ctx, m, depth + 1)
+        if k == "group":
+            return "RouteGroupBuilder", None
+        if k == "list":
+            tt, c = self.kt_typeof(r[1], ctx, m, depth + 1)
+            return (f"List<{tt}>", c) if tt else (None, None)
+        if k == "each":
+            tt, c = self.kt_typeof(r[1], ctx, m, depth + 1)
+            if tt and base_type(tt).endswith(MAPS) and len(type_args(tt)) == 2:
+                return "KeyValuePair<" + ", ".join(type_args(tt)) + ">", c
+            return self.kt_elem(tt, c)
         if k == "elem":
             tt, c = self.kt_typeof(r[1], ctx, m, depth + 1)
-            if tt and base_type(tt).endswith("Map") and len(type_args(tt)) == 2:
+            if tt and base_type(tt).endswith(MAPS) and len(type_args(tt)) == 2:
                 return type_args(tt)[1], c
             return self.kt_elem(tt, c)
         if k == "comp":  # val (a, b) = pair
@@ -159,7 +186,7 @@ class KtMixin:
                 return None, None
             if r[2] in SAME:
                 return tt, c
-            if base_type(tt).endswith("Map") and len(type_args(tt)) == 2:
+            if base_type(tt).endswith(MAPS) and len(type_args(tt)) == 2:
                 return type_args(tt)[min(r[3], 1)], c
             return self.kt_elem(tt, c)
         if k == "name":
@@ -188,10 +215,20 @@ class KtMixin:
                 if hit[0]:
                     return hit
             fq = self.kt_class(x, ctx) if x[:1].isupper() else None
-            return (fq, None) if fq else (None, None)
+            return (fq, None) if fq else (x, None) if ctx.get("cs") and x == "HttpClient" else (None, None)
         if k == "field":
             tt, c = self.kt_typeof(r[1], ctx, m, depth + 1)
             fq = self.resolve_type(tt, c) if tt else None
+            if tt and not fq and r[2] in ("Key", "Value") and base_type(tt) == "KeyValuePair":
+                return type_args(tt)[r[2] == "Value"], c
+            if tt and not fq and r[2] in WRAPS and len(type_args(tt)) == 1:
+                return type_args(tt)[0], c
+            if tt and not fq and r[2] == "Values" and base_type(tt).endswith(MAPS) and len(type_args(tt)) == 2:
+                return f"List<{type_args(tt)[1]}>", c
+            if not tt and r[1][0] in ("name", "field"):  # Outer.Inner, or a namespace-qualified type
+                q = self.resolve_type(dotted(r), ctx) if ctx.get("cs") else None
+                if q:
+                    return q, None
             if fq:
                 hit = self.kt_field(fq, r[2], depth)
                 if hit[0]:
@@ -206,7 +243,19 @@ class KtMixin:
                     return e["ret"], self.types[o]
             return None, None
         if k == "call":
-            if len(r) > 4 and r[4] and r[2] in ("get", "inject", "getBean", "body", "receive", "readValue", "instance", "bodyToMono", "awaitBody", "mockk", "mock", "getForObject", "create"):
+            if len(r) > 4 and r[4] and ctx.get("cs"):
+                if r[2] == "Set":
+                    return f"DbSet<{r[4]}>", ctx
+                if r[2] in ("OfType", "Cast"):
+                    return f"List<{r[4]}>", ctx
+                if r[2] in ("GetSection", "Configure", "AddOptions"):
+                    return None, None
+                if r[2] in ("GetRequiredService", "GetService", "GetRequiredKeyedService", "Resolve", "Deserialize", "DeserializeObject", "ReadFromJsonAsync", "For", "Get",
+                            "GetFromJsonAsync", "CreateInstance", "Create", "Of", "GetDependency", "DeserializeAsync", "QueryFirstOrDefaultAsync", "QuerySingleOrDefaultAsync", "QuerySingleAsync"):
+                    return r[4], ctx
+                if r[2] in ("QueryAsync", "Query", "GetServices"):
+                    return f"List<{r[4]}>", ctx
+            if len(r) > 4 and r[4] and not ctx.get("cs") and r[2] in ("get", "inject", "getBean", "body", "receive", "readValue", "instance", "bodyToMono", "awaitBody", "mockk", "mock", "getForObject", "create"):
                 return r[4], ctx
             if r[1][0] == "none":
                 hits = self.kt_fn(r, r[2], r[3], ctx, m, depth)
@@ -234,7 +283,7 @@ class KtMixin:
                 return tt, c
             if r[2] in PICK:
                 return self.kt_elem(tt, c)
-            if base_type(tt).endswith("Map") and len(type_args(tt)) == 2 and r[2] in ("get", "getValue", "getOrPut", "remove", "getOrDefault"):
+            if base_type(tt).endswith(MAPS) and len(type_args(tt)) == 2 and r[2] in ("get", "getValue", "getOrPut", "remove", "getOrDefault"):
                 return type_args(tt)[1], c
             return None, None
         return None, None
