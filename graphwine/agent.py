@@ -69,7 +69,7 @@ def _has_sources(d):
     from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith((".java", ".kt", ".cs")) or is_source(f) or is_py(f) or is_go(f) for f in files):
+        if any(f.endswith((".java", ".kt", ".cs", ".php")) or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
@@ -257,6 +257,10 @@ def detect_services(top):
         sln = [f for f in files if f.endswith((".sln", ".slnx"))]
         if not why and (sln or any(f.endswith(".csproj") for f in files)):
             why = _dotnet_app(base, files, bool(sln))
+        if not why and "composer.json" in files:
+            x = re.search(r'"(laravel/framework|laravel/lumen-framework|symfony/framework-bundle|symfony/runtime|slim/slim|laminas/laminas-mvc|cakephp/cakephp|api-platform/\w+)"',
+                          _read(os.path.join(base, "composer.json")))
+            why = f"{x.group(1)} (composer.json)" if x else None
         if not why and "go.mod" in files:
             why = _go_program(base)
         if not why:

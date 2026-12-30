@@ -11,11 +11,12 @@ import time
 import sys
 from collections import Counter, defaultdict, deque
 
-from . import csharp, golang, java, kotlin, node, py, recur, spring, ts
+from . import csharp, golang, java, kotlin, node, php, py, recur, spring, ts
 from .csgraph import CsMixin
 from .gograph import GoMixin
 from .ktgraph import KtMixin
 from .java import base_type, type_args
+from .phpgraph import PhpMixin
 from .pygraph import PyMixin
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
@@ -160,7 +161,7 @@ def src_lines(path):
 
 
 FRONTEND = re.compile(rb'"(vue|react|react-dom|@angular/core|svelte|solid-js|preact)"\s*:')
-OTHER_ROOTS = ("pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py", "manage.py", "go.mod")
+OTHER_ROOTS = ("pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py", "manage.py", "go.mod", "composer.json")
 
 
 def _frontend(base):
@@ -195,8 +196,10 @@ def discover(dirs):
             web = re.search(r"[/\\](resources|webapp" + ("|static|assets|public" if backend else "") + r")([/\\]|$)", base[len(d):]) is not None
             if "vendor" in subdirs and (os.path.exists(os.path.join(base, "vendor", "modules.txt")) or "go.mod" in files):
                 subdirs.remove("vendor")
+            if "vendor" in subdirs and ("composer.json" in files or os.path.exists(os.path.join(base, "vendor", "autoload.php"))):
+                subdirs.remove("vendor")
             for f in files:
-                if f.endswith((".java", ".kt")) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) or csharp.is_source(f)) and not migrations:
+                if f.endswith((".java", ".kt")) or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) or csharp.is_source(f) or php.is_source(os.path.join(base, f))) and not migrations:
                     p = os.path.join(base, f)
                     try:
                         st = os.stat(p)
@@ -242,6 +245,8 @@ def extract(path, data):
         return py.extract(path, data)
     if path.endswith(".kt"):
         return kotlin.extract(path, data)
+    if path.endswith(".php"):
+        return php.extract(path, data)
     if path.endswith(".cs"):
         return csharp.extract(path, data)
     if path.endswith(".go"):
@@ -361,7 +366,7 @@ def expand_annots(annots, meta, depth=0):
     return out
 
 
-class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
+class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin):
     _rt = _sups = None   # caches, once the class hierarchy is known
 
     def __init__(self, files, root, roots=()):
@@ -376,10 +381,11 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
         self.prep_go(files, self._roots)
         self.prep_kt(files)
         self.prep_cs(files)
+        self.prep_php(files)
         meta = self.meta_annotations(files)
         for path, lib, f in files:
             lang = f.get("lang")
-            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else csharp.is_test_path(os.path.relpath(path, root)) if f.get("cs") else kotlin.is_test_path(os.path.relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
+            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else php.is_test_path(os.path.relpath(path, root)) if f.get("php") else csharp.is_test_path(os.path.relpath(path, root)) if f.get("cs") else kotlin.is_test_path(os.path.relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
@@ -403,6 +409,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
         self.go_find_entries()
         self.kt_find_entries()
         self.cs_find_entries()
+        self.php_find_entries()
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
@@ -470,7 +477,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
                     if imp.endswith(".*") and imp[:-2] + "." + head in self.types:
                         cand = imp[:-2] + "." + head
                         break
-            if cand is None and ctx.get("cs") and rest:  # Users.Helper, from a namespace next to this one
+            if cand is None and (ctx.get("cs") or ctx.get("php")) and rest:  # Users.Helper, from a namespace next to this one
                 for p in [ctx["pkg"]] + [i[:-2] for i in ctx["imports"]]:
                     if p + "." + raw in self.types:
                         return p + "." + raw
@@ -563,7 +570,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
         self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = not t.get("cs") and not spring.is_mapstruct(t) and (not t.get("lang") and spring.is_repo_iface(t, ext) or (not t.get("lang") and
+            self.repo[fqn] = not t.get("cs") and not t.get("php") and not spring.is_mapstruct(t) and (not t.get("lang") and spring.is_repo_iface(t, ext) or (not t.get("lang") and
                 t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
                 and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"])))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
@@ -615,6 +622,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
                     sig = ("async " if "async" in m["mods"] else "") + py.signature(shown, m["params"], m["ret"])
                 elif t.get("lang") == "go":
                     sig = golang.signature(shown, m)
+                elif t.get("php"):
+                    sig = php.signature(shown, m)
                 elif t.get("cs"):
                     sig = csharp.signature(shown, m)
                 elif t.get("kt"):
@@ -975,6 +984,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
         self.py_extra_edges()
         self.go_extra_edges()
         self.kt_extra_edges()
+        self.php_extra_edges()
 
     def by_args(self, hits, args, t, m):
         """Pick overloads whose parameter types fit the argument types we can tell."""
@@ -1014,6 +1024,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
             return self.py_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {})
         if t.get("lang") == "go":
             return self.go_resolve(key, t, m, name, r, line, cond, list(args), opts)
+        if t.get("php"):
+            return self.php_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {})
         if t.get("cs") and self.cs_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {}):
             return True
         if t.get("kt"):
@@ -1242,7 +1254,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
                 m, t = n["m"], n["t"]
                 if m is None or t["test"] or n["kind"] != "fn":
                     continue
-                e = {"py": self.py_entries, "go": self.go_entries}.get(t.get("lang"), self.ts_entries).get(k) if t.get("lang") else self.cs_entries.get(k) if t.get("cs") else self.kt_entries.get(k) or self.spring_entry(t, m)
+                e = {"py": self.py_entries, "go": self.go_entries}.get(t.get("lang"), self.ts_entries).get(k) if t.get("lang") else self.php_entries.get(k) if t.get("php") else self.cs_entries.get(k) if t.get("cs") else self.kt_entries.get(k) or self.spring_entry(t, m)
                 if e and e[0] == "http":
                     vs = ""
                     for path in e[1].split(", "):  # "GET /a, /b", or "GET /a, POST /a" for a method with both
@@ -1319,8 +1331,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin):
                     n["kind"], n["label"] = "entry", e[1]
                     self.entry[key] = e
                 continue
-            if t.get("cs"):
-                e = self.cs_entries.get(key)
+            if t.get("cs") or t.get("php"):
+                e = (self.php_entries if t.get("php") else self.cs_entries).get(key)
                 if e:
                     n["kind"], n["label"] = "entry", e[1]
                     self.entry[key] = e

@@ -676,7 +676,7 @@ def cmd_src(args):
 
 def full_sig(v):
     """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
-    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs")) or not v.get("params") and "(" not in v["sig"]:
+    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs", ".php")) or not v.get("params") and "(" not in v["sig"]:
         return v["sig"]
     from .build import ts_param
     head = v["sig"].split("(", 1)[0]
@@ -1684,6 +1684,8 @@ def cmd_apis(args):
         elif v["file"].endswith(".py"):  # what the client sends: not injected dependencies, the session or the request object
             ps = ", ".join(p[1] + (f": {p[0]}" if p[0] else "") for p in v["params"]
                            if "Depends" not in p[2] and p[1] not in ("request", "response", "background_tasks") and not re.search(r"\b(Request|Response|BackgroundTasks|\w*Session)$", p[0]))
+        elif v["file"].endswith(".php"):
+            ps = ", ".join((p[0].split(".")[-1] + " " if p[0] else "") + "$" + p[1] for p in v["params"])
         else:  # Nest: the request parts only; Express handlers take (req, res)
             nest = [p for p in v["params"] if set(p[2] if len(p) > 2 else []) & {"Body", "Param", "Query", "UploadedFile", "UploadedFiles"}]
             ps = ", ".join(f"@{[d for d in p[2] if d in ('Body', 'Param', 'Query', 'UploadedFile', 'UploadedFiles')][0]} "
@@ -1868,7 +1870,7 @@ def cmd_stack(args):
     text = go_trace(py_trace(text))
     # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
     fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
-    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs)):(\d+)(?::\d+)?\)?")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs|php)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
     def node_file(p):
@@ -1900,6 +1902,7 @@ def cmd_stack(args):
             lines.append(f"        ↻ the frame above repeats {rep[0]} more time{'s' if rep[0] > 1 else ''} (recursion)")
             rep[0] = 0
     text = re.sub(r"\bat ([^\n]*?)\)? in ((?:[A-Za-z]:)?[^\n:]+\.cs):line (\d+)", lambda x: "at %s (%s:%s:1)" % (re.split(r"[(<\\[]", x.group(1))[0].strip() or "f", x.group(2), x.group(3)), text)  # .NET
+    text = re.sub(r"(?m)^\s*#\d+ (/?[^\n(]+?\.php)[(:](\d+)\)?:?[^\n]*", r"    at f (\1:\2:1)", text)  # PHP: #0 /app/X.php(12): App\X->run()
     for raw in text.splitlines():
         s = raw.strip()
         m = fr.search(s)

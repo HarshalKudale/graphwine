@@ -186,6 +186,25 @@ def cs_cmds(tests, stop):
     return out
 
 
+def php_cmds(tests, stop):
+    """tests: [(abs file, method)] -> one command per composer project."""
+    by = {}
+    for f, fn in tests:
+        by.setdefault(_up(os.path.dirname(f), stop, ("composer.json",))[0] or stop, []).append((f, fn))
+    out = []
+    for d, ts in sorted(by.items()):
+        try:
+            with open(os.path.join(d, "composer.json"), encoding="utf8", errors="replace") as fh:
+                pest = "pestphp/pest" in fh.read()
+        except OSError:
+            pest = False
+        cmd = "php artisan test" if os.path.exists(os.path.join(d, "artisan")) else "vendor/bin/pest" if pest else "vendor/bin/phpunit"
+        fs, names = sorted({os.path.relpath(f, d) for f, _ in ts}), sorted({n for _, n in ts})
+        flt = " --filter " + shlex.quote("(" + "|".join(re.escape(n).replace("\\ ", " ") for n in names) + ")") if len(names) <= 12 else ""
+        out += [_cd(d, f"{cmd} {shlex.quote(f)}{flt}") for f in fs[:8]]
+    return out
+
+
 def go_cmds(tests, stop):
     """tests: [(abs file, type or '', function)] -> [command], one per package, with the build tags its files ask for."""
     groups = {}
@@ -218,7 +237,7 @@ def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts, py, go, cs = [], [], [], [], []
+    java, ts, py, go, cs, ph = [], [], [], [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -227,6 +246,8 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".php"):
+            ph.append((f, v["short"]))
         elif f.endswith(".cs"):
             cls, _, meth = v["name"].rpartition(".")
             cs.append((f, cls.split(".")[-1], meth))
@@ -238,4 +259,4 @@ def commands(g, test_ids):
             py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop) + php_cmds(ph, stop)
