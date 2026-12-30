@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from . import csharp, node
 from .java import base_type, type_args
+from .paths import relpath
 
 HANDLERS = {"IRequestHandler": 0, "ICommandHandler": 0, "IQueryHandler": 0, "IStreamRequestHandler": 0, "INotificationHandler": 1, "IConsumer": 1,
             "IHandleMessages": 1, "IEventHandler": 1, "IDomainEventHandler": 1, "IIntegrationEventHandler": 1, "IAsyncNotificationHandler": 1, "IHandler": 0}
@@ -30,7 +31,7 @@ class CsMixin:
         glob = sorted({g for f in self.csfiles.values() for g in f["globals"]})
         first = {}
         for p, f in self.csfiles.items():
-            rel = os.path.relpath(p, self.root).replace(os.sep, "/")
+            rel = relpath(p, self.root)
             test = csharp.is_test_path(rel)
             ns = f["package"].split(".")
             f["imports"] = list(dict.fromkeys(f["imports"] + [".".join(ns[:i]) + ".*" for i in range(len(ns) - 1, 0, -1)] + glob))

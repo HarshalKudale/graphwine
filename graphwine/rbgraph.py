@@ -8,6 +8,7 @@ import re
 from collections import defaultdict
 
 from . import node, ruby
+from .paths import relpath
 
 SAME = {"tap", "dup", "clone", "reload", "itself", "freeze", "presence", "lock!", "then", "with_lock", "decorate", "unscoped", "to_a", "compact", "uniq", "sort_by", "sort", "reverse", "select",
         "reject", "filter", "shuffle", "to_ary", "lazy", "sort_by!", "compact_blank", "strict_loading", "becomes", "in_groups_of", "each_slice", "take_while", "drop_while", "partition"}
@@ -45,7 +46,7 @@ class RbMixin:
         self.rbby, self.rbfns, self.rblow, self.rbuniq, self.rbwho = {}, defaultdict(list), {}, defaultdict(set), {}
         self._rbt, self._rbc, self._rblk = {}, {}, {}
         for p, f in sorted(self.rbfiles.items()):
-            rel = os.path.relpath(p, self.root).replace(os.sep, "/")
+            rel = relpath(p, self.root)
             f["test"] = ruby.is_test_path(rel)
             f["tsctx"] = {"kt": True, "rb": True, "rbfile": p}
             stem = re.sub(r"\.(rb|rake)$", "", rel)

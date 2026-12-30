@@ -22,6 +22,7 @@ from .pygraph import PyMixin
 from .rsgraph import RsMixin
 from .rbgraph import RbMixin
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
+from .paths import relpath
 
 
 
@@ -238,7 +239,7 @@ def get_roots(con, root, libs=None):
 
 def _rel(p, base):
     try:
-        return os.path.relpath(p, base)
+        return relpath(p, base)
     except ValueError:  # another drive on Windows
         return p
 
@@ -412,7 +413,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
         meta = self.meta_annotations(files)
         for path, lib, f in files:
             lang = f.get("lang")
-            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else f.get("test", False) if f.get("rs") or f.get("rb") else php.is_test_path(os.path.relpath(path, root)) if f.get("php") else csharp.is_test_path(os.path.relpath(path, root)) if f.get("cs") else kotlin.is_test_path(os.path.relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
+            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else f.get("test", False) if f.get("rs") or f.get("rb") else php.is_test_path(relpath(path, root)) if f.get("php") else csharp.is_test_path(relpath(path, root)) if f.get("cs") else kotlin.is_test_path(relpath(path, root)) if f.get("kt") else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
@@ -985,6 +986,9 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                     _, base = self.chain_names(c[1])
                     if base and base[0] == "name" and base[1] in pnames:
                         self.refl.setdefault(key, []).append((pnames.index(base[1]), c[5][1]))
+        self.by_name = defaultdict(list)   # the same, whatever the number of arguments
+        for (nm, _), ks in names.items():
+            self.by_name[nm] += ks
         self.sites = set()
         self.unres = set()
         self.facc = set()   # (fn key, declaring type, field, r|w, line)
@@ -1235,7 +1239,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                 return True
         static_lib = r[0] == "name" and r[1][:1].isupper() and not r[1].isupper()  # Lib.call(): a class we don't index
         if tt is None and name not in COMMON and not static_lib:
-            c = names.get((name, argc), []) if argc >= 0 else [k for (nm, _), ks in names.items() if nm == name for k in ks]
+            c = names.get((name, argc), []) if argc >= 0 else self.by_name.get(name, ())
             c = [k for k in c if k != key]
             if 1 <= len(c) <= 3:
                 for k in c:
@@ -1604,7 +1608,7 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                 return ""
             r = _rc.get(p)
             if r is None:
-                r = _rc[p] = os.path.relpath(p, self.root)
+                r = _rc[p] = relpath(p, self.root)
             return r
         _src = {}
         def read(path):

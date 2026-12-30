@@ -7,6 +7,8 @@ import re
 import shlex
 import sys
 
+from .paths import relpath
+
 HOOKS = {
     "SessionStart": [{"hooks": [{"type": "command", "command": "gw hook-run session"}]}],
     "PostToolUse": [{"matcher": "Grep|Read", "hooks": [{"type": "command", "command": "gw hook-run post"}]}],
@@ -105,8 +107,8 @@ def _dash_c(root, cwd):
     cwd = os.path.abspath(cwd)
     if cwd == root or cwd.startswith(root + os.sep):
         return ""
-    rel = os.path.relpath(root, cwd)
-    if not rel.startswith("..") and rel.count(os.sep) < 3:
+    rel = relpath(root, cwd)
+    if not rel.startswith("..") and rel.count("/") < 3:
         return ""  # gw finds indexes below the current folder by itself (and asks each one when there are several)
     return f"-C {_q(rel)} "
 
@@ -123,7 +125,7 @@ def hook_run(kind):
             _say("SessionStart", f"graphwine index for {os.path.basename(roots[0])}: {CMDS} answer call-graph questions (who calls, "
                                  "what it reaches, what a change affects) in a few lines. Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         elif roots:
-            rel = ", ".join(_q(os.path.relpath(r, cwd)) for r in roots)
+            rel = ", ".join(_q(relpath(r, cwd)) for r in roots)
             _say("SessionStart", f"graphwine indexes in this repo: {rel}. {CMDS} run here answer call-graph questions from the service "
                                  "that has the name (`-C <dir>` asks one service). Use grep as usual for text (see the graphwine block in CLAUDE.md).")
         return

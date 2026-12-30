@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 
 from . import node, py
+from .paths import relpath
 
 EMPTY_M = {"locals": {}, "params": [], "calls": [], "name": "", "annots": []}
 WRAP = {"Optional", "Annotated", "Mapped", "Final", "ClassVar", "Required", "NotRequired", "ReadOnly", "Awaitable", "WriteOnlyMapped"}
@@ -116,8 +117,8 @@ class PyMixin:
             d = p[:-3]
             if os.path.basename(d) == "__init__":
                 d = os.path.dirname(d)
-            rel = os.path.relpath(d, base)
-            parts = prefix + [x.replace(".", "_") for x in rel.split(os.sep) if x not in (".", "")]
+            rel = relpath(d, base)
+            parts = prefix + [x.replace(".", "_") for x in rel.split("/") if x not in (".", "")]
             mod = next(t for t in f["types"] if t["kind"] == "module")
             f["package"] = ".".join(parts) or mod["name"]
             f["modfqn"] = f["package"] + "." + mod["name"]
@@ -1294,7 +1295,7 @@ class PyMixin:
             self._pyroots = sorted(dict.fromkeys(x[0] for x in self.py_urls), key=lambda r: r != main)
         roots = self._pyroots
         if len(roots) > 1 and "host" in kw.lower():  # another site's host is asked for: the urls.py named like it
-            words = lambda r: set(re.split(r"[^a-z]+", os.path.relpath(r, self.root).lower()[:-3])) - {"urls", ""}
+            words = lambda r: set(re.split(r"[^a-z]+", relpath(r, self.root).lower()[:-3])) - {"urls", ""}
             named = [r for r in roots[1:] if (words(r) - words(roots[0])) & set(re.split(r"[^a-z]+", kw.lower()))]
             roots = named or roots
         for root in roots[:1] if len(roots) > 1 else roots:

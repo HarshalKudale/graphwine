@@ -12,6 +12,7 @@ from collections import defaultdict, deque
 
 from . import build, look
 from .services import label_routes
+from .paths import relpath
 
 KTAG = {"db": "db", "http": "http", "queue": "queue", "llm": "llm", "cache": "redis"}
 FLOW = ("call", "dispatch", "async", "db", "http", "queue")
@@ -206,11 +207,8 @@ def rel_cwd(root, rel):
     Paths in the index are relative to the service folder, and a shared module's start with ../, so printing them as stored
     sends a reader at the repo root to the wrong place."""
     p = os.path.normpath(os.path.join(root, rel))
-    try:
-        r = os.path.relpath(p)
-    except ValueError:  # another drive on Windows
-        r = p
-    if r.startswith(".." + os.sep + ".." + os.sep + ".."):
+    r = relpath(p)
+    if r.startswith("../../.."):
         r = p
     return r.replace("\\", "/")
 
@@ -248,7 +246,7 @@ def find_below(start, depth=4):
             found.append(base)
             subdirs[:] = []
             continue
-        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+        if relpath(base, top).count("/") >= depth - 1:
             subdirs[:] = []
         subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
     return found
@@ -263,7 +261,7 @@ def pick_root(start):
         return below[0]
     if below:
         fail("several graphwine indexes below here; run gw inside one or pass -C:\n" +
-             "\n".join(f"  gw -C {shlex.quote(os.path.relpath(b))} ..." for b in below))
+             "\n".join(f"  gw -C {shlex.quote(relpath(b))} ..." for b in below))
     return None
 
 
@@ -338,7 +336,7 @@ def cmd_stats(args):
     g = load(args)
     st = json.loads(g.con.execute("select v from meta where k='stats'").fetchone()[0])
     row = g.con.execute("select v from meta where k='skipped'").fetchone()
-    bad = {rel_cwd(g.root, os.path.relpath(p, g.root)): why for p, why in (json.loads(row[0]) if row else {}).items()}
+    bad = {rel_cwd(g.root, relpath(p, g.root)): why for p, why in (json.loads(row[0]) if row else {}).items()}
     emit(args, dict(st, skipped=bad), stats_line(g) + f"\nlibrary calls left out: {st['unresolved']} (getters, standard library and framework calls)" +
          (f"\nfiles not indexed ({len(bad)}): " + "; ".join(f"{p} ({why})" for p, why in list(bad.items())[:10]) if bad else ""))
 
@@ -1479,12 +1477,12 @@ def cmd_changed(args):
     if ".." not in rng:  # compared with the working tree: files git doesn't track yet are new code too
         for p in git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", *look.CODE_GLOBS).split("\0"):
             if p:
-                hunks[os.path.relpath(os.path.join(top, p), g.root)].append((1, 1 << 30))
+                hunks[relpath(os.path.join(top, p), g.root)].append((1, 1 << 30))
     cur = None
     for ln in diff.splitlines():
         if ln.startswith("+++ "):
             p = ln[4:].strip().strip('"')
-            cur = os.path.relpath(os.path.join(top, p[2:]), g.root) if p != "/dev/null" else None
+            cur = relpath(os.path.join(top, p[2:]), g.root) if p != "/dev/null" else None
         elif ln.startswith("@@") and cur:
             m = re.search(r"\+(\d+)(?:,(\d+))?", ln)
             s, c = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
@@ -1647,7 +1645,7 @@ def cmd_at(args):
 
     def known(p):
         p = p.replace("\\", "/")
-        rel = os.path.relpath(os.path.abspath(p), g.root).replace("\\", "/") if p else ""
+        rel = relpath(os.path.abspath(p), g.root).replace("\\", "/") if p else ""
         if rel in files:
             return files[rel]
         if p in files:
@@ -2245,7 +2243,7 @@ def fan_out(args, roots):
                 a.fn(a)
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
-        res.append((os.path.relpath(r).replace("\\", "/"), code, buf.getvalue().strip()))
+        res.append((relpath(r).replace("\\", "/"), code, buf.getvalue().strip()))
     def empty(out):
         if args.json:
             return out in ("[]", "{}")

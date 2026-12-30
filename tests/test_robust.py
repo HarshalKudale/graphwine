@@ -25,7 +25,7 @@ public class A {
 
 def gw(cwd, *args):
     env = dict(os.environ, PYTHONPATH=HERE)
-    return subprocess.run([sys.executable, "-m", "graphwine", *args], cwd=cwd, capture_output=True, text=True, env=env)
+    return subprocess.run([sys.executable, "-m", "graphwine", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=env)
 
 
 def git(cwd, *args):
@@ -47,7 +47,7 @@ class Robust(unittest.TestCase):
         self.addCleanup(os.chmod, os.path.join(self.root, "src", "a", "C.java"), 0o644)
         run(self.root, "index", ".")
         self.assertIn("A.top", run(self.root, "loose", "--all"))
-        if os.getuid():
+        if hasattr(os, "getuid") and os.getuid():  # Windows and root read it anyway
             self.assertIn("C.java", run(self.root, "stats"))
 
     def test_very_deep_expressions(self):

@@ -22,7 +22,7 @@ def write(root, name, text, eol="\n"):
 
 
 def gw(root, *args):
-    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-m", "graphwine", "-C", root, *args], capture_output=True, text=True, encoding="utf-8")
     return r.returncode, r.stdout + r.stderr
 
 

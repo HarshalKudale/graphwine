@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 
 from . import services
+from .paths import relpath
 
 
 def norm(k):
@@ -25,7 +26,7 @@ def run(args, g, fail, emit, filetext):
     short = {}
     for f in files:
         b = os.path.basename(f)
-        short[f] = b if sum(1 for x in files if os.path.basename(x) == b) == 1 else g.path(os.path.relpath(f, g.root))
+        short[f] = b if sum(1 for x in files if os.path.basename(x) == b) == 1 else g.path(relpath(f, g.root))
     from . import datatypes
     acc = datatypes._acc(g)
     q = " ".join(args.q or []).lower()
@@ -57,7 +58,7 @@ def run(args, g, fail, emit, filetext):
         if eps:
             line += f"  <{', '.join(eps[:4])}" + (f" +{len(eps) - 4}" if len(eps) > 4 else "") + ">"
         out.append(line)
-        data.append({"key": key, "default": dflt, "values": [{"file": os.path.relpath(f, g.root), "line": ln, "value": v} for f, ln, v in vs],
+        data.append({"key": key, "default": dflt, "values": [{"file": relpath(f, g.root), "line": ln, "value": v} for f, ln, v in vs],
                      "class": c["name"], "field": field, "readers": rnames, "entries": eps})
     for eid, e in g.ent.items():  # @Scheduled(cron = "${backup.cron}"), @KafkaListener(topics = "${app.topic}")
         for key in re.findall(r"\$\{([^}:]+)(?::[^}]*)?\}", e["label"]):
@@ -66,11 +67,11 @@ def run(args, g, fail, emit, filetext):
             vs = vals.get(norm(key), [])
             where = "; ".join(f"{short[f]}:{ln} = {v}" for f, ln, v in vs[:4]) or "not set in config files"
             out.append(f"  {key}  {where}\n      ← <{e['label']}>  {g.n[eid]['name']}" if eid in g.n else f"  {key}  {where}")
-            data.append({"key": key, "values": [{"file": os.path.relpath(f, g.root), "line": ln, "value": v} for f, ln, v in vs], "entries": [e["label"]]})
+            data.append({"key": key, "values": [{"file": relpath(f, g.root), "line": ln, "value": v} for f, ln, v in vs], "entries": [e["label"]]})
     if not out:
         fail(f"no config key, field or reader matches '{q}'")
     shown = out if args.all or q else out[:40]
     dirs = sorted({os.path.dirname(f) for f in files})
     head = f"{len(out)} config keys read by code" + (f" matching '{q}'" if q else "") + \
-        (f" (config files in {', '.join(g.path(os.path.relpath(d, g.root)) for d in dirs)})" if dirs else " (no config files found)")
+        (f" (config files in {', '.join(g.path(relpath(d, g.root)) for d in dirs)})" if dirs else " (no config files found)")
     emit(args, data, head + "\n" + "\n".join(shown) + (f"\n  +{len(out) - 40} more (--all)" if len(shown) < len(out) else ""))

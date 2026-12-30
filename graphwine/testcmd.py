@@ -5,6 +5,8 @@ import os
 import re
 import shlex
 
+from .paths import relpath
+
 
 def _up(start, stop, names):
     d = os.path.abspath(start)
@@ -28,7 +30,7 @@ def _top_pom(d):
 
 
 def _rel(p):
-    r = os.path.relpath(p).replace("\\", "/")
+    r = relpath(p).replace("\\", "/")
     return r
 
 
@@ -51,7 +53,7 @@ def java_cmds(tests, stop):
         if kind == "pom.xml":
             top = _top_pom(d)
             mvn = "./mvnw" if os.path.exists(os.path.join(top, "mvnw")) else "mvn"
-            pl = "" if top == d else f" -pl {os.path.relpath(d, top).replace(os.sep, '/')} -am"
+            pl = "" if top == d else f" -pl {relpath(d, top)} -am"
             on = ""
             poms = ""
             for x in {top, d}:
@@ -72,7 +74,7 @@ def java_cmds(tests, stop):
                 top = p
                 p = os.path.dirname(p)
             gw = "./gradlew" if os.path.exists(os.path.join(top, "gradlew")) else "gradle"
-            task = "test" if top == d else ":" + os.path.relpath(d, top).replace(os.sep, ":") + ":test"
+            task = "test" if top == d else ":" + relpath(d, top).replace("/", ":") + ":test"
             filt = " ".join(f"--tests '{c}'" for c in sorted(classes))
             out.append(_cd(top, f"{gw} {task} {filt}"))
     return out
@@ -117,15 +119,15 @@ def ts_cmds(files, stop):
                 out.append(_cd(top, f"npx nx test {pname} {flag}={shlex.quote(pat)}"))
             continue
         if cname and cname.startswith(("vitest", "vite")):
-            out.append(_cd(cfg, "npx vitest run " + " ".join(shlex.quote(os.path.relpath(f, cfg).replace(os.sep, "/")) for f in fs)))
+            out.append(_cd(cfg, "npx vitest run " + " ".join(shlex.quote(relpath(f, cfg)) for f in fs)))
         elif cfg:
-            out.append(_cd(cfg, "npx jest " + " ".join(shlex.quote(os.path.relpath(f, cfg).replace(os.sep, "/")) for f in fs)))
+            out.append(_cd(cfg, "npx jest " + " ".join(shlex.quote(relpath(f, cfg)) for f in fs)))
         else:
             d, _ = _up(os.path.dirname(fs[0]), stop, ("package.json",))
             d = d or top
             scripts = _pkg(d).get("scripts", {})
             if "test" in scripts:
-                out.append(_cd(d, "npm test -- " + " ".join(shlex.quote(os.path.relpath(f, d).replace(os.sep, "/")) for f in fs)))
+                out.append(_cd(d, "npm test -- " + " ".join(shlex.quote(relpath(f, d)) for f in fs)))
     return out
 
 
@@ -151,7 +153,7 @@ def py_cmds(tests, stop):
         for lock, pre in (("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("pdm.lock", "pdm run "), ("Pipfile.lock", "pipenv run ")):
             if _up(d, stop, (lock,))[0]:
                 run = pre
-        rel = lambda f: os.path.relpath(f, d).replace(os.sep, "/")
+        rel = lambda f: relpath(f, d)
         if sum(len(ts) for ts in files.values()) > 12:  # a long list: whole files
             files = {f: set(range(9)) for f in files}
         if os.path.exists(os.path.join(d, "manage.py")) and "pytest" not in conf:
@@ -181,7 +183,7 @@ def cs_cmds(tests, stop):
         names = sorted(set(names))
         if len(names) > 12:
             names = sorted({n.rpartition(".")[0] + "." for n in names})
-        rel = os.path.relpath(os.path.join(d, pj), stop)
+        rel = relpath(os.path.join(d, pj), stop)
         out.append(_cd(stop, f"dotnet test {shlex.quote(rel)} --filter " + shlex.quote("|".join("FullyQualifiedName~" + n for n in names))))
     return out
 
@@ -199,7 +201,7 @@ def php_cmds(tests, stop):
         except OSError:
             pest = False
         cmd = "php artisan test" if os.path.exists(os.path.join(d, "artisan")) else "vendor/bin/pest" if pest else "vendor/bin/phpunit"
-        fs, names = sorted({os.path.relpath(f, d) for f, _ in ts}), sorted({n for _, n in ts})
+        fs, names = sorted({relpath(f, d) for f, _ in ts}), sorted({n for _, n in ts})
         flt = " --filter " + shlex.quote("(" + "|".join(re.escape(n).replace("\\ ", " ") for n in names) + ")") if len(names) <= 12 else ""
         out += [_cd(d, f"{cmd} {shlex.quote(f)}{flt}") for f in fs[:8]]
     return out
@@ -216,7 +218,7 @@ def rb_cmds(tests, stop):
         if spec:
             at = {}
             for f, _, ln in spec:
-                at.setdefault(os.path.relpath(f, d), set()).add(ln)
+                at.setdefault(relpath(f, d), set()).add(ln)
             few = len(spec) <= 12
             pre = "bin/rspec" if os.path.exists(os.path.join(d, "bin", "rspec")) else "bundle exec rspec"
             out.append(_cd(d, pre + " " + " ".join(shlex.quote(f + ("".join(f":{x}" for x in sorted(ls)) if few else "")) for f, ls in sorted(at.items())[:40])))
@@ -225,7 +227,7 @@ def rb_cmds(tests, stop):
         for f in sorted({t[0] for t in mini})[:8]:
             names = sorted({re.sub(r"\s+", "_", n if n.startswith("test_") else "test_" + n) for g, n, _ in mini if g == f})
             flt = " -n " + shlex.quote("/^(" + "|".join(re.escape(n) for n in names) + ")$/") if len(names) <= 12 else ""
-            out.append(_cd(d, ("bin/rails test " if rails else "bundle exec ruby -Itest -Ilib ") + shlex.quote(os.path.relpath(f, d)) + flt))
+            out.append(_cd(d, ("bin/rails test " if rails else "bundle exec ruby -Itest -Ilib ") + shlex.quote(relpath(f, d)) + flt))
     return out
 
 
@@ -234,7 +236,7 @@ def rs_cmds(tests, stop):
     by = {}
     for f, fn in tests:
         d = _up(os.path.dirname(f), stop, ("Cargo.toml",))[0] or stop
-        rel = os.path.relpath(f, d).replace(os.sep, "/").split("/")
+        rel = relpath(f, d).split("/")
         by.setdefault((d, rel[1].replace(".rs", "") if rel[0] == "tests" and len(rel) > 1 else ""), set()).add(fn)
     return [_cd(d, "cargo test" + (f" --test {t}" if t else "") + (" -- " + " ".join(shlex.quote(n) for n in sorted(ns)) if len(ns) <= 12 else "")) for (d, t), ns in sorted(by.items())]
 
@@ -257,7 +259,7 @@ def go_cmds(tests, stop):
             if m and m.group(1) not in ("linux", "darwin", "windows", "unix", "cgo"):
                 tags.add(m.group(1))
         names = sorted({fn for _, cls, fn in ts}) if all(not cls for _, cls, _ in ts) else []  # suite methods run through their suite's test
-        rel = os.path.relpath(d, mod).replace(os.sep, "/")
+        rel = relpath(d, mod)
         out.setdefault((mod, ",".join(sorted(tags))), []).append(("./" + rel if rel != "." else ".", names))
     cmds = []
     for (mod, tags), ps in out.items():

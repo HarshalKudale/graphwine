@@ -8,6 +8,7 @@ import re
 from collections import defaultdict
 
 from . import golang, node
+from .paths import relpath
 
 VERBS = {"GET": "GET", "POST": "POST", "PUT": "PUT", "DELETE": "DELETE", "PATCH": "PATCH", "HEAD": "HEAD", "OPTIONS": "OPTIONS",
          "Get": "GET", "Post": "POST", "Put": "PUT", "Delete": "DELETE", "Patch": "PATCH", "Head": "HEAD", "Options": "OPTIONS",
@@ -71,7 +72,7 @@ class GoMixin:
             pk = d + ("_test" if f["gopkg"].endswith("_test") and golang.is_test_path(p) else "")
             f["pkgdir"] = pk
             self.gopk.setdefault(pk, {"types": {}, "fns": {}, "vals": {}, "name": f["gopkg"], "main": f["gopkg"] == "main"})
-            rel = os.path.relpath(p[:-3], self.root if p.startswith(self.root + os.sep) else base).replace(os.sep, "/")
+            rel = relpath(p[:-3], self.root if p.startswith(self.root + os.sep) else base)
             f["package"] = rel
             f["modfqn"] = rel + "." + f["types"][0]["name"]
             f["tsctx"] = {"lang": "go", "srcfile": p, "modfqn": f["modfqn"]}
@@ -743,7 +744,7 @@ class GoMixin:
         if t["test"]:
             return
         if m["name"] == "main" and t["kind"] == "module" and t["name"] == "main":
-            rel = os.path.relpath(os.path.dirname(path), self.root).replace(os.sep, "/")
+            rel = relpath(os.path.dirname(path), self.root)
             self.go_add(key, "main", "MAIN" + ("" if rel == "." else " " + rel))
         elif m["name"] == "init" and t["kind"] == "module" and not m["params"]:
             self.go_add(key, "init", f"INIT {t['name']}")

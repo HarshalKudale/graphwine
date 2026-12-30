@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from . import node, rust
 from .java import base_type, type_args
+from .paths import relpath
 
 # What hands back the same thing, or the thing it wraps (types are kept without their wrappers).
 SAME = {"lock", "read", "write", "borrow", "borrow_mut", "clone", "cloned", "copied", "as_ref", "as_mut", "unwrap", "expect", "unwrap_or_default", "unwrap_or", "unwrap_or_else",
@@ -33,7 +34,7 @@ class RsMixin:
         crates = {}
         for p, f in self.rsfiles.items():
             root, name = self.rs_crate(os.path.dirname(p), crates)
-            rel = os.path.relpath(p, root).replace(os.sep, "/")[:-3].split("/")
+            rel = relpath(p, root)[:-3].split("/")
             base = name
             if rel[0] == "src":
                 rel = rel[1:]
@@ -63,7 +64,7 @@ class RsMixin:
                 q = self.rsfiles.get(os.path.normpath(os.path.join(os.path.dirname(p), at)))
                 if q:
                     f["aliases"][nm] = q["package"]
-            test = rust.is_test_path(os.path.relpath(p, self.root))
+            test = rust.is_test_path(relpath(p, self.root))
             for t in f["types"]:
                 if t["kind"] == "file":
                     t["name"] = f["label"] + t["name"]

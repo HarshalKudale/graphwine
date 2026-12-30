@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from . import node, php
 from .java import base_type, type_args
+from .paths import relpath
 
 MODELS = {"Model", "Authenticatable", "Pivot", "MorphPivot", "User"}
 ONE = {"first", "firstOrFail", "firstOrCreate", "firstOrNew", "find", "findOrFail", "create", "updateOrCreate", "sole", "make", "forceCreate", "findOrNew", "firstWhere",
@@ -29,7 +30,7 @@ class PhpMixin:
         self.php_entries, self.php_named, self.php_on = {}, {}, defaultdict(list)
         seen = set()
         for p, f in self.phpfiles.items():
-            rel = os.path.relpath(p, self.root).replace(os.sep, "/")
+            rel = relpath(p, self.root)
             f["tsctx"] = {"kt": True, "php": True, "aliases": f["aliases"]}
             pre = f["package"] + "." if f["package"] else ""
             for t in f["types"]:
@@ -233,7 +234,7 @@ class PhpMixin:
             cl = {a[0]: a[1] for a in t["annots"]}
             p0 = base_type(m["params"][0][0]) if m["params"] else ""
             pub, last, e = not {"private", "protected"} & set(m["mods"]), t["name"], None
-            rel = "/" + os.path.relpath(t["file"], self.root).replace(os.sep, "/")
+            rel = "/" + relpath(t["file"], self.root)
             if k in labels:
                 e = ("http", self.cs_label(labels[k]))
             elif "Route" in an or m["name"] == "__invoke" and "Route" in cl or any(v in an for v in ("Get", "Post", "Put", "Delete", "Patch")):

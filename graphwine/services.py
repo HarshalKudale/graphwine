@@ -8,6 +8,7 @@ import os
 import re
 
 from .build import SKIP_DIRS
+from .paths import relpath
 
 CONFIG_RX = re.compile(r"^(application|bootstrap)([-.][\w-]+)?\.(ya?ml|properties)$")
 CTX_KEYS = ("server.servlet.context-path", "server.context-path", "spring.webflux.base-path", "server.servlet.contextPath")
@@ -29,7 +30,7 @@ def _indexes(top, depth=6):
     for base, subdirs, _ in os.walk(top):
         if os.path.exists(os.path.join(base, ".graphwine", "graph.db")):
             found.append(base)
-        if os.path.relpath(base, top).count(os.sep) >= depth - 1:
+        if relpath(base, top).count("/") >= depth - 1:
             subdirs[:] = []
         subdirs[:] = sorted(s for s in subdirs if s not in SKIP_DIRS and not s.startswith("."))
     return found
@@ -242,7 +243,7 @@ class Siblings:
         return self._g[r]
 
     def name(self, r):
-        return os.path.relpath(r).replace("\\", "/")
+        return relpath(r).replace("\\", "/")
 
     def serve(self, label):
         """Routes in sibling services that answer an outgoing HTTP call: [(root, G, entry id)]."""

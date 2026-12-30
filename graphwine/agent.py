@@ -10,6 +10,7 @@ import stat
 import subprocess
 
 from . import hook
+from .paths import relpath
 
 START, END = "<!-- graphwine:start -->", "<!-- graphwine:end -->"
 GSTART, GEND = "# graphwine:start", "# graphwine:end"
@@ -23,7 +24,7 @@ BACKEND_JS = ("@nestjs/core", "express", "fastify", "koa", "@hapi/hapi", "hapi",
 
 
 def instructions(dirs, top):
-    rel = [os.path.relpath(d, top) for d in dirs]
+    rel = [relpath(d, top) for d in dirs]
     q = [shell_path(r) for r in rel]
     if rel == ["."]:
         where = "Run gw from the repo root."
@@ -57,7 +58,7 @@ def shell_path(p):
 
 def git_top(start):
     try:
-        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True, encoding="utf-8", timeout=10)
         return r.stdout.strip() or None if r.returncode == 0 else None
     except Exception:
         return None
@@ -92,7 +93,7 @@ def _js_apps(ws):
     apps = []
     for base, subdirs, files in os.walk(ws):
         subdirs[:] = sorted(x for x in subdirs if x not in SKIP and not x.startswith("."))
-        if os.path.relpath(base, ws).count(os.sep) >= 3:
+        if relpath(base, ws).count("/") >= 3:
             subdirs[:] = []
         for f in files:
             if f not in BOOT_FILES:
@@ -225,7 +226,7 @@ def detect_services(top):
     found, tools = [], []
     for base, subdirs, files in os.walk(top):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        rel_depth = os.path.relpath(base, top).count(os.sep)
+        rel_depth = relpath(base, top).count("/")
         if rel_depth > 4:
             subdirs[:] = []
         why = None
@@ -310,13 +311,13 @@ def write_block(path, block):
 
 
 def hooks_dir(top):
-    r = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     return os.path.join(top, p) if p and not os.path.isabs(p) else p
 
 
 def git_hook_block(dirs, top):
-    rel = " ".join(shell_path(os.path.relpath(d, top)) for d in dirs)
+    rel = " ".join(shell_path(relpath(d, top)) for d in dirs)
     return (f"{GSTART} (rebuild the graphwine index in the background after a pull, merge, rebase or branch switch)\n"
             f'if command -v gw >/dev/null 2>&1; then\n'
             f'  ( cd "$(git rev-parse --show-toplevel)" && for d in {rel}; do gw index "$d" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 &\n'
@@ -326,10 +327,10 @@ def git_hook_block(dirs, top):
 def tracked_hooks(top, hd):
     """The hooks folder when it is part of the repo (core.hooksPath set to a committed folder such as .githooks):
     editing it would change hooks the whole team runs."""
-    rel = os.path.relpath(os.path.realpath(hd), os.path.realpath(top))
-    if rel.startswith("..") or rel == ".git" or rel.startswith(".git" + os.sep):
+    rel = relpath(os.path.realpath(hd), os.path.realpath(top))
+    if rel.startswith("..") or rel == ".git" or rel.startswith(".git/"):
         return None
-    r = subprocess.run(["git", "ls-files", "--", rel], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "ls-files", "--", rel], cwd=top, capture_output=True, text=True, encoding="utf-8")
     return rel if r.stdout.strip() else None
 
 
@@ -338,7 +339,7 @@ def keep_local(top, rel):
     r = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=top, capture_output=True)
     if r.returncode == 0:
         return
-    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     if r.returncode != 0 or not p:
         return
@@ -353,7 +354,7 @@ def keep_local(top, rel):
 
 def drop_local(top, rel):
     """Undo keep_local: take our line out of .git/info/exclude."""
-    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=top, capture_output=True, text=True, encoding="utf-8")
     p = r.stdout.strip()
     if r.returncode != 0 or not p:
         return
@@ -412,7 +413,7 @@ def setup(dirs, args):
     if not svcs:
         return "no Java, TypeScript/JavaScript or Python sources found here; nothing to index"
     out.append("services:" + "".join(
-        f"\n  {os.path.relpath(d, top)}  ({why})" + (f"\n    with shared modules: {', '.join(os.path.relpath(l, top) for l in libs)}" if libs else "")
+        f"\n  {relpath(d, top)}  ({why})" + (f"\n    with shared modules: {', '.join(relpath(l, top) for l in libs)}" if libs else "")
         for d, why, libs in svcs))
     dirs = [d for d, _, _ in svcs]
     plan = [f"index {len(dirs)} service{'s' if len(dirs) > 1 else ''} (the index git-ignores itself)"]
@@ -431,7 +432,7 @@ def setup(dirs, args):
     for d, _, libs in svcs:
         t = time.time()
         con, n = build.ensure(d, libs=libs or None, force=args.force)
-        out.append(f"indexed {os.path.relpath(d, top)}: {n} files in {int((time.time() - t) * 1000)} ms")
+        out.append(f"indexed {relpath(d, top)}: {n} files in {int((time.time() - t) * 1000)} ms")
     if not args.no_claude_md:
         block = instructions(dirs, top)
         out.append(f"CLAUDE.md {write_block(os.path.join(top, 'CLAUDE.md'), block)}")

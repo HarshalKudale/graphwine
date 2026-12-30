@@ -139,7 +139,7 @@ public class Jobs {
 
 def run(cwd, *args, stdin=None, ok=True):
     env = dict(os.environ, PYTHONPATH=HERE + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    r = subprocess.run([sys.executable, "-m", "graphwine", *args], cwd=cwd, capture_output=True, text=True, env=env, input=stdin)
+    r = subprocess.run([sys.executable, "-m", "graphwine", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=env, input=stdin)
     if ok and r.returncode:
         raise AssertionError(r.stdout + r.stderr)
     return r.stdout

@@ -10,6 +10,7 @@ from collections import defaultdict
 
 from . import node, ts
 from .java import base_type, type_args
+from .paths import relpath
 
 EMPTY_M = {"locals": {}, "params": [], "calls": [], "name": "", "annots": []}
 TS_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -131,8 +132,8 @@ class TSMixin:
                     if p.startswith(lr.rstrip("/") + "/"):
                         base, prefix = lr, [os.path.basename(lr.rstrip("/"))]
                         break
-            rel = os.path.relpath(os.path.dirname(p), base)
-            parts = prefix + [x.replace(".", "_") for x in rel.split(os.sep) if x not in (".", "")]
+            rel = relpath(os.path.dirname(p), base)
+            parts = prefix + [x.replace(".", "_") for x in rel.split("/") if x not in (".", "")]
             f["package"] = ".".join(parts + [ts.modname(p)])
             f["modfqn"] = f["package"] + "." + ts.modname(p)
             if not any(t["kind"] == "module" for t in f["types"]):

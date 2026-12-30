@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 
 from .java import base_type, type_args
+from .paths import relpath
 
 SAME = {"let", "also", "takeIf", "takeUnless", "use", "apply", "run", "with"}
 MAPS = ("Map", "Dictionary")
@@ -47,7 +48,7 @@ class KtMixin:
             for t in f["types"]:  # a repo of several builds: files of the same name without a package
                 fq = f["package"] + "." + t["name"]
                 if t["kind"] == "file" and taken.setdefault(fq, p) != p:
-                    near = [x for x in os.path.relpath(p, self.root).replace(os.sep, "/").split("/")[:-1] if x not in ("src", "main", "kotlin", "..")]
+                    near = [x for x in relpath(p, self.root).split("/")[:-1] if x not in ("src", "main", "kotlin", "..")]
                     t["name"] += "_" + re.sub(r"\W", "_", near[0] if near else "2")
                     if f["package"] + "." + t["name"] in taken:
                         t["name"] += str(len(taken))
