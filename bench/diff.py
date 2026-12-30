@@ -35,7 +35,7 @@ for e in g.get("links") or g["edges"]:
             gf[(a, b)] = (e.get("confidence", ""), str(e.get("source_location") or "").strip("L"))
         elif not (a and b):
             lost += 1
-gw = {(a, b): (c, str(l)) for a, b, c, l in db.execute("select src, dst, conf, line from edges where kind in ('call', 'async')") if a in nodes and b in nodes and a != b}
+gw = {(a, b): (c, str(l)) for a, b, c, l in db.execute("select src, dst, conf, line from edges where kind in ('call', 'async', 'db', 'http')") if a in nodes and b in nodes and a != b}
 known = set(gid.values())
 if "--app" in sys.argv:
     gf = {k: v for k, v in gf.items() if nodes[k[0]][3] != "test"}

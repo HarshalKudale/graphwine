@@ -69,7 +69,7 @@ def _has_sources(d):
     from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith(".java") or is_source(f) or is_py(f) or is_go(f) for f in files):
+        if any(f.endswith((".java", ".kt")) or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
