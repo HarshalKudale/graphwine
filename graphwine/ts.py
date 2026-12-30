@@ -15,6 +15,8 @@ import re
 import tree_sitter_typescript as tst
 from tree_sitter import Language, Parser
 
+from .java import MAX_CHAIN, concat_parts, is_guard
+
 _TS = Parser(Language(tst.language_typescript()))
 _TSX = Parser(Language(tst.language_tsx()))
 
@@ -22,7 +24,7 @@ EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 HTTP_VERBS = {"get", "post", "put", "delete", "patch", "all", "options", "head", "del"}
 FUNCS = {"arrow_function", "function_expression", "function", "generator_function"}
 COND = {"if_statement", "ternary_expression", "switch_case", "switch_default", "catch_clause", "arrow_function",
-        "function_expression", "while_statement", "do_statement"}
+        "function_expression", "while_statement"}
 CLIENTISH = re.compile(r"(axios|http|client|api|request|fetch|got|agent|supertest|ky)$", re.I)
 TEST_CALLS = {"it", "test", "fit", "xit"}
 SUITE_CALLS = {"describe", "fdescribe", "xdescribe", "context", "suite"}
@@ -157,7 +159,7 @@ def _str(n):
         return re.sub(r"\$\{([^}]*)\}", lambda m: "{" + re.sub(r"\s+", " ", m.group(1)).strip() + "}", raw)
     if n.type == "binary_expression" and _t(n.child_by_field_name("operator")) == "+":
         parts = []
-        for side in (n.child_by_field_name("left"), n.child_by_field_name("right")):
+        for side in concat_parts(n):
             v = _str(side)
             parts.append(v if v is not None else "{" + _t(side) + "}")
         return "".join(parts)
@@ -223,9 +225,11 @@ def _doc(n):
     return (m.group(1) if m else body)[:160]
 
 
-def rx(n):
+def rx(n, d=0):
     if n is None:
         return ["none"]
+    if d > MAX_CHAIN:
+        return ["other"]
     ty = n.type
     if ty in ("identifier", "shorthand_property_identifier"):
         return ["name", _t(n)]
@@ -234,24 +238,24 @@ def rx(n):
     if ty == "super":
         return ["super"]
     if ty == "member_expression":
-        return ["field", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("property"))]
+        return ["field", rx(n.child_by_field_name("object"), d + 1), _t(n.child_by_field_name("property"))]
     if ty == "call_expression":
         fn = n.child_by_field_name("function")
         args = n.child_by_field_name("arguments")
         argc = len(args.named_children) if args is not None and args.type == "arguments" else 0
         a0 = _str(args.named_children[0]) if args is not None and args.type == "arguments" and args.named_children else None
         if fn is not None and fn.type == "member_expression":
-            return ["call", rx(fn.child_by_field_name("object")), _t(fn.child_by_field_name("property")), argc, a0]
+            return ["call", rx(fn.child_by_field_name("object"), d + 1), _t(fn.child_by_field_name("property")), argc, a0]
         if fn is not None and fn.type == "identifier":
             return ["call", ["none"], _t(fn), argc, a0]
         return ["other"]
     if ty == "new_expression":
         return ["new", _t(n.child_by_field_name("constructor"))]
     if ty in ("await_expression", "non_null_expression", "parenthesized_expression") and n.named_children:
-        return rx(n.named_children[0])
+        return rx(n.named_children[0], d + 1)
     if ty in ("as_expression", "satisfies_expression") and len(n.named_children) >= 2:
         t = norm_type(n.named_children[1])
-        return ["cast", t] if t and t not in ("any", "unknown") else rx(n.named_children[0])
+        return ["cast", t] if t and t not in ("any", "unknown") else rx(n.named_children[0], d + 1)
     if ty in ("string", "template_string"):
         return ["lit", "String"]
     return ["other"]
@@ -875,32 +879,22 @@ class _Body:
         self.ext = ext
         self.calls, self.locals, self.throws, self.returns, self.rvals = [], {}, [], [], []
 
-    def guards_of(self, n, stop):
-        """Names that must be truthy for this call to run: if (a && b === true) {...}, for (x of list), a && call()."""
-        out, prev, p = [], n, n.parent
-        while p is not None and p != stop:
-            if p.type == "if_statement" and _within(prev, p.child_by_field_name("consequence")):
-                out += _truthy(p.child_by_field_name("condition"))
-            elif p.type == "for_in_statement" and _within(prev, p.child_by_field_name("body")) and \
-                    any(x.type == "of" for x in p.children):
-                out += _truthy(p.child_by_field_name("right"))
-            elif p.type == "binary_expression" and _t(p.child_by_field_name("operator")) == "&&" and \
-                    _within(prev, p.child_by_field_name("right")):
-                out += _truthy(p.child_by_field_name("left"))
-            elif p.type in FUNCS:
-                break
-            prev, p = p, p.parent
-        return sorted(set(out))
-
-    def cond_of(self, n, stop):
-        p = n.parent
-        while p is not None and p != stop:
-            if p.type in COND:
-                return 1
-            if p.type == "binary_expression" and _t(p.child_by_field_name("operator")) in ("&&", "||", "??"):
-                return 1
-            p = p.parent
-        return 0
+    @staticmethod
+    def step(p, x, cond, req):
+        """(conditional, names that must be truthy) for child x of p, given p's own: if (a && b === true) {...},
+        for (x of list), a && call(). Carried down the walk: asking tree-sitter for parents is slow on deep trees."""
+        ty = p.type
+        if ty in COND or ty == "binary_expression":
+            cond = cond or (1 if is_guard(p, x, ("&&", "||", "??")) else 0)
+        if ty == "if_statement" and _within(x, p.child_by_field_name("consequence")):
+            req = req + tuple(_truthy(p.child_by_field_name("condition")))
+        elif ty == "for_in_statement" and _within(x, p.child_by_field_name("body")) and any(y.type == "of" for y in p.children):
+            req = req + tuple(_truthy(p.child_by_field_name("right")))
+        elif ty == "binary_expression" and p.child_by_field_name("operator").type == "&&" and _within(x, p.child_by_field_name("right")):
+            req = req + tuple(_truthy(p.child_by_field_name("left")))
+        elif ty in FUNCS:
+            req = ()
+        return cond, req
 
     def route(self, c, fn, stop):
         """X.get('/path', mw, handler) / X.route('/p').get(h) / fastify.route({method, url, handler}) -> a route.
@@ -1015,16 +1009,16 @@ class _Body:
         return True
 
     def walk(self, n, stop):
-        stack = [n]
+        stack = [(n, 0, (), "", False)]  # node, conditional, needed names, parent type, inside a nested function
         while stack:
-            c = stack.pop()
+            c, cond, req, up, nested = stack.pop()
             ty = c.type
             if ty == "call_expression":
                 fn = c.child_by_field_name("function")
                 if self.route(c, fn, stop):
                     o = fn.child_by_field_name("object")
                     if o is not None and o.type == "call_expression":
-                        stack.append(o)  # .route('/').post(a).get(b): the earlier verbs in the chain
+                        stack.append((o, cond, req, "", nested))  # .route('/').post(a).get(b): the earlier verbs in the chain
                     continue
                 if self.ext.test and fn is not None and fn.type == "identifier" and self.test_case(c, fn, stop):
                     continue
@@ -1057,18 +1051,17 @@ class _Body:
                 if name:
                     at = fn.child_by_field_name("property") if fn is not None and fn.type == "member_expression" else None
                     op = _opts(args)
-                    g = self.guards_of(c, stop)
-                    if g:
-                        op["_req"] = g
-                    self.calls.append([name, r, argc, (at or c).start_point[0] + 1, self.cond_of(c, stop), _arg0(args), _args(args), a0t,
+                    if req:
+                        op["_req"] = sorted(set(req))
+                    self.calls.append([name, r, argc, (at or c).start_point[0] + 1, cond, _arg0(args), _args(args), a0t,
                                        op])
             elif ty == "new_expression":
                 args = c.child_by_field_name("arguments")
                 tn = _t(c.child_by_field_name("constructor"))
                 self.calls.append(["<init>", ["new", tn], len(args.named_children) if args is not None else 0,
-                                   c.start_point[0] + 1, self.cond_of(c, stop), _arg0(args), _args(args),
+                                   c.start_point[0] + 1, cond, _arg0(args), _args(args),
                                    _raw(args), _opts(args)])
-                if c.parent is not None and c.parent.type == "throw_statement":
+                if up == "throw_statement":
                     self.throws.append(tn.split(".")[-1])
             elif ty == "variable_declarator":
                 nm = c.child_by_field_name("name")
@@ -1103,13 +1096,6 @@ class _Body:
                     if p[0]:
                         self.locals.setdefault(p[1].rstrip("?"), p[0])
             elif ty == "return_statement" and c.named_children:
-                p = c.parent
-                nested = False
-                while p is not None and p != stop:
-                    if p.type in FUNCS:
-                        nested = True
-                        break
-                    p = p.parent
                 if not nested:
                     self.rvals.append(c.named_children[0])
                     r = rx(c.named_children[0])
@@ -1117,7 +1103,9 @@ class _Body:
                         self.returns.append(r)
             elif ty in ("class_declaration", "class") and c is not n:
                 continue
-            stack.extend(reversed(c.children))
+            inner = nested or (c is not n and ty in FUNCS)
+            for x in reversed(c.children):
+                stack.append((x, *(self.step(c, x, cond, req) if c is not n else (0, ())), ty, inner))
 
     def mount(self, c, fn, args):
         al = [a for a in args.named_children if a.type != "comment"]

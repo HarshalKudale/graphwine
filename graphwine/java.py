@@ -17,7 +17,26 @@ _PARSER = Parser(_LANG)
 TYPE_DECLS = {"class_declaration", "interface_declaration", "enum_declaration",
               "record_declaration", "annotation_type_declaration"}
 COND = {"if_statement", "ternary_expression", "switch_expression", "switch_block_statement_group",
-        "catch_clause", "lambda_expression", "while_statement", "do_statement"}
+        "catch_clause", "lambda_expression", "while_statement"}
+MAX_CHAIN = 120  # links of a call chain kept in a receiver expression; generated code can chain thousands
+
+
+def is_guard(p, child, logic=("&&", "||")):
+    """True when `child` of the branching node `p` may not run: the branches of an if, not its condition; the right side
+    of &&, not the left."""
+    if p.type == "binary_expression":
+        return p.child_by_field_name("operator").type in logic and p.child_by_field_name("left") != child
+    return p.child_by_field_name("condition") != child and p.child_by_field_name("value") != child
+
+
+def concat_parts(n):
+    """The operands of a left-nested a + b + c, left to right, without recursing (generated files hold thousands)."""
+    out = []
+    while n is not None and n.type == "binary_expression" and _t(n.child_by_field_name("operator")) == "+":
+        out.append(n.child_by_field_name("right"))
+        n = n.child_by_field_name("left")
+    out.append(n)
+    return out[::-1]
 
 
 def _t(n):
@@ -71,7 +90,7 @@ def _str_value(n):
         return [v for v in vals if v is not None]
     if n.type == "binary_expression" and _t(n.child_by_field_name("operator")) == "+":  # "a" + x + "b"
         parts = []
-        for side in (n.child_by_field_name("left"), n.child_by_field_name("right")):
+        for side in concat_parts(n):
             if side.type in ("string_literal", "binary_expression"):
                 v = _str_value(side)
                 parts.append(v if isinstance(v, str) else "{" + _t(side) + "}")
@@ -132,9 +151,11 @@ def _doc(n):
     return (m.group(1) if m else body)[:160]
 
 
-def rx(n):
+def rx(n, d=0):
     if n is None:
         return ["none"]
+    if d > MAX_CHAIN:
+        return ["other"]
     ty = n.type
     if ty == "identifier":
         return ["name", _t(n)]
@@ -143,7 +164,7 @@ def rx(n):
     if ty == "super":
         return ["super"]
     if ty == "field_access":
-        return ["field", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("field"))]
+        return ["field", rx(n.child_by_field_name("object"), d + 1), _t(n.child_by_field_name("field"))]
     if ty == "method_invocation":
         args = n.child_by_field_name("arguments")
         nm, obj = _t(n.child_by_field_name("name")), n.child_by_field_name("object")
@@ -152,15 +173,15 @@ def rx(n):
         if first is not None and ((nm in ("verify", "spy") and (obj is None or _t(obj) in ("Mockito", "BDDMockito"))) or
                                   (nm == "when" and obj is not None and obj.type == "method_invocation" and
                                    _t(obj.child_by_field_name("name")) in ("doReturn", "doThrow", "doNothing", "doAnswer", "doCallRealMethod"))):
-            return rx(first)
-        return ["call", rx(n.child_by_field_name("object")), _t(n.child_by_field_name("name")),
+            return rx(first, d + 1)
+        return ["call", rx(n.child_by_field_name("object"), d + 1), _t(n.child_by_field_name("name")),
                 len(args.named_children) if args is not None else 0]
     if ty == "object_creation_expression":
         return ["new", _t(n.child_by_field_name("type"))]
     if ty == "cast_expression":
         return ["cast", _t(n.child_by_field_name("type"))]
     if ty == "parenthesized_expression" and n.named_children:
-        return rx(n.named_children[0])
+        return rx(n.named_children[0], d + 1)
     if ty == "string_literal":
         return ["lit", "String"]
     if ty == "scoped_identifier":
@@ -204,32 +225,24 @@ class _Body:
     def __init__(self):
         self.calls, self.locals, self.throws = [], {}, []
 
-    def cond_of(self, n, stop):
-        p = n.parent
-        while p is not None and p != stop:
-            if p.type in COND:
-                return 1
-            if p.type == "binary_expression" and _t(p.child_by_field_name("operator")) in ("&&", "||"):
-                return 1
-            p = p.parent
-        return 0
-
-    def walk(self, n, stop):
-        stack = [n]
+    def walk(self, n):
+        # each node comes with its parent's type and whether it is conditional: tree-sitter finds a parent by searching
+        # from the root, so asking for it per call is far too slow on deeply nested (generated) code
+        stack = [(n, 0, "")]
         while stack:
-            c = stack.pop()
+            c, cond, up = stack.pop()
             ty = c.type
             if ty == "method_invocation":
                 args = c.child_by_field_name("arguments")
                 self.calls.append([_t(c.child_by_field_name("name")), rx(c.child_by_field_name("object")),
                                    len(args.named_children) if args is not None else 0,
-                                   c.start_point[0] + 1, self.cond_of(c, stop), _arg0(args), _args(args)])
+                                   c.start_point[0] + 1, cond, _arg0(args), _args(args)])
             elif ty == "object_creation_expression":
                 args = c.child_by_field_name("arguments")
                 tn = _t(c.child_by_field_name("type"))
                 self.calls.append(["<init>", ["new", tn], len(args.named_children) if args is not None else 0,
-                                   c.start_point[0] + 1, self.cond_of(c, stop), None, _args(args)])
-                if c.parent is not None and c.parent.type == "throw_statement":
+                                   c.start_point[0] + 1, cond, None, _args(args)])
+                if up == "throw_statement":
                     self.throws.append(base_type(tn))
             elif ty == "method_reference":
                 kids = c.named_children
@@ -237,7 +250,7 @@ class _Body:
                     left, right = kids[0], kids[-1]
                     nm = _t(right) if right.type == "identifier" else "<init>"
                     lrx = ["name", _t(left)] if left.type in ("identifier", "type_identifier", "scoped_type_identifier") else rx(left)
-                    self.calls.append([nm, lrx, -1, c.start_point[0] + 1, self.cond_of(c, stop), None])
+                    self.calls.append([nm, lrx, -1, c.start_point[0] + 1, cond, None])
             elif ty == "explicit_constructor_invocation":
                 args = c.child_by_field_name("arguments")
                 first = c.children[0] if c.children else None
@@ -272,10 +285,9 @@ class _Body:
                     for fp in ps.named_children:
                         if fp.type == "formal_parameter":
                             self.locals[_t(fp.child_by_field_name("name"))] = _t(fp.child_by_field_name("type"))
-            elif ty in TYPE_DECLS or ty == "class_body" and c is not n and c.parent is not None and c.parent.type == "object_creation_expression":
-                # anonymous class bodies: their calls still count for the enclosing method
-                pass
-            stack.extend(reversed(c.children))
+            # anonymous class bodies are walked too: their calls count for the enclosing method
+            guard = not cond and c is not n and (ty in COND or ty == "binary_expression")
+            stack.extend((x, 1 if guard and is_guard(c, x) else cond, ty) for x in reversed(c.children))
 
 
 def _params(fps):
@@ -389,7 +401,7 @@ def extract(path, data):
                 bodyn = m.child_by_field_name("body")
                 b = _Body()
                 if bodyn is not None:
-                    b.walk(bodyn, bodyn)
+                    b.walk(bodyn)
                 thr = []
                 for c in m.children:
                     if c.type == "throws":

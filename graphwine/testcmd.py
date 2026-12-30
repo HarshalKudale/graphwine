@@ -129,11 +129,47 @@ def ts_cmds(files, stop):
     return out
 
 
+def py_cmds(tests, stop):
+    """tests: [(abs file, class name or '', function)] -> [command]: pytest, or Django's own runner."""
+    groups = {}
+    for f, cls, fn in tests:
+        d, _ = _up(os.path.dirname(f), stop, ("manage.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "setup.py", "requirements.txt"))
+        groups.setdefault(d or stop, {}).setdefault(f, set()).add((cls, fn))
+    out = []
+    for d, files in sorted(groups.items()):
+        conf = ""
+        for n in sorted(os.listdir(d)):
+            if n in ("pytest.ini", "conftest.py"):
+                conf += " pytest "
+            elif n in ("pyproject.toml", "setup.cfg", "tox.ini") or re.match(r"requirements.*\.txt$", n):
+                try:
+                    with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
+                        conf += fh.read()
+                except OSError:
+                    pass
+        run = "python -m "
+        for lock, pre in (("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("pdm.lock", "pdm run "), ("Pipfile.lock", "pipenv run ")):
+            if _up(d, stop, (lock,))[0]:
+                run = pre
+        rel = lambda f: os.path.relpath(f, d).replace(os.sep, "/")
+        if sum(len(ts) for ts in files.values()) > 12:  # a long list: whole files
+            files = {f: set(range(9)) for f in files}
+        if os.path.exists(os.path.join(d, "manage.py")) and "pytest" not in conf:
+            sel = [rel(f)[:-3].replace("/", ".") + ("" if len(ts) > 8 else f".{c}.{t}" if c else "") for f, ts in sorted(files.items())
+                   for c, t in (sorted(ts) if len(ts) <= 8 else [("", "")])]
+            out.append(_cd(d, f"{run if run != 'python -m ' else ''}python manage.py test " + " ".join(shlex.quote(s) for s in dict.fromkeys(sel))))
+        else:
+            sel = [rel(f) + ("" if len(ts) > 8 else "::" + (c.replace(".", "::") + "::" if c else "") + t) for f, ts in sorted(files.items())
+                   for c, t in (sorted(ts) if len(ts) <= 8 else [("", "")])]
+            out.append(_cd(d, f"{run}pytest " + " ".join(shlex.quote(s) for s in dict.fromkeys(sel))))
+    return out
+
+
 def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts = [], []
+    java, ts, py = [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -142,6 +178,9 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".py"):
+            c = g.c.get(v["owner"])
+            py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop)

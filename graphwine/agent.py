@@ -14,7 +14,11 @@ from . import hook
 START, END = "<!-- graphwine:start -->", "<!-- graphwine:end -->"
 GSTART, GEND = "# graphwine:start", "# graphwine:end"
 GIT_HOOKS = ("post-checkout", "post-merge", "post-rewrite")
-SKIP = {"node_modules", "dist", "build", "target", "out", "coverage", "bin", "vendor", "__pycache__"}
+SKIP = {"node_modules", "dist", "build", "target", "out", "coverage", "bin", "vendor", "__pycache__", "venv", "virtualenv", "site-packages"}
+BACKEND_PY = ("fastapi", "flask", "django", "djangorestframework", "starlette", "litestar", "sanic", "quart", "aiohttp", "tornado", "bottle",
+              "django-ninja", "flask-restful", "celery", "dramatiq", "faststream", "mcp", "fastmcp")
+TOOLS_PY = ("typer", "click")  # a command-line tool: indexed, unless a real service sits inside the same folder
+PY_FILES = ("pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile", "manage.py")
 BACKEND_JS = ("@nestjs/core", "express", "fastify", "koa", "@hapi/hapi", "hapi", "@trpc/server", "hono")
 
 
@@ -34,7 +38,7 @@ def instructions(dirs, top):
 
 This repo has a graphwine index. {where} It is a call graph to use alongside your normal tools, not instead of them: keep using grep/rg and reading files for text, strings, config and docs. Reach for gw when the question is about the graph: who calls this, what an endpoint or function reaches (db, cache, HTTP, queues), what a change affects, which entry points lead to a line. Answers include file:line; read the source before you edit. `?` marks an edge the graph guessed. The index refreshes itself on every gw call.
 
-- `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches, on into the other services of this repo it calls over HTTP · `gw callers FN -d 3` · `gw impact FN` affected entry points, tests (with the command to run them) and calling services · `gw path A B`
+- `gw trace FN|"GET /route"` call tree + every db/redis/http/queue/event it reaches, on into the other services of this repo it calls over HTTP · `gw callers FN -d 3` (or a CLASS: who uses it) · `gw importers FILE|CLASS` · `gw impact FN` affected entry points, tests (with the command to run them) and calling services · `gw path A B`
 - Before you edit: `gw sites FN` every declaration, override and call site with its code (signature changes) · `gw type CLASS` fields with lines and columns, table, mappers, look-alike DTOs, APIs that take or return it · `gw field CLASS.f` every read and write of a field through getters, setters, records and builders (adding or renaming a field) · `gw config [key]` config keys the code reads, their value per profile file, readers and endpoints · `gw tests FN` tests that reach it and the command to run them
 - `gw entries` · `gw apis [text]` HTTP APIs with body types · `gw ext [text]` external systems · `gw touches db|redis|http|queue|NAME --writes|--reads` entry points reaching a table, cache or service
 - `gw find NAME` functions, classes, routes by name (not file contents) · `gw node FN` signature, callers, calls · `gw ls CLASS|FILE` · `gw stack "PASTED TRACE"` · `gw changed [git range]` · `gw recursion`
@@ -61,9 +65,10 @@ def git_top(start):
 
 def _has_sources(d):
     from .ts import is_source
+    from .py import is_source as is_py
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith(".java") or is_source(f) for f in files):
+        if any(f.endswith(".java") or is_source(f) or is_py(f) for f in files):
             return True
     return False
 
@@ -105,6 +110,21 @@ def _js_apps(ws):
             if d != ws and d not in apps:
                 apps.append(d)
     return apps
+
+
+def _py_backend(base, files, libs=BACKEND_PY):
+    """Why this folder is a Python service: a manage.py, or a server, worker or CLI framework among its dependencies."""
+    if "manage.py" in files:
+        return "Django (manage.py)"
+    names = [f for f in files if f in PY_FILES or re.match(r"requirements[\w.-]*\.txt$", f)]
+    if "requirements" in os.listdir(base) and os.path.isdir(os.path.join(base, "requirements")):
+        names += [os.path.join("requirements", f) for f in sorted(os.listdir(os.path.join(base, "requirements"))) if f.endswith(".txt")]
+    for f in sorted(names):
+        txt = _read(os.path.join(base, f)).lower()
+        for d in libs:
+            if re.search(r"(^|[\s\"'\[,])" + re.escape(d) + r"(\[[^\]]*\])?\s*([\"'=<>~!;,^@\]]|$)", txt, re.M):
+                return f"{d} ({f})"
+    return None
 
 
 def _read(p):
@@ -180,7 +200,7 @@ def libs_for(d, top):
 
 def detect_services(top):
     """Backend services under top: Spring Boot builds, and package.json files that depend on a server framework."""
-    found = []
+    found, tools = [], []
     for base, subdirs, files in os.walk(top):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
         rel_depth = os.path.relpath(base, top).count(os.sep)
@@ -212,6 +232,11 @@ def detect_services(top):
             hit = [d for d in BACKEND_JS if d in deps]
             if hit:
                 why = f"{hit[0]} (package.json)"
+        if not why:
+            why = _py_backend(base, files)
+            tool = None if why else _py_backend(base, files, TOOLS_PY)
+            if tool:
+                tools.append((base, tool, []))
         if why and "package.json" in files and _is_workspace(base, files):
             apps = _js_apps(base)
             if apps:  # a workspace root (Nx, pnpm, Turbo, npm workspaces): index the server apps, not the frontends
@@ -224,6 +249,9 @@ def detect_services(top):
             # a parent that is itself a service already covers this folder
             if not any(base.startswith(f[0] + os.sep) for f in found):
                 found.append((base, why, []))
+    for t in tools:
+        if not any((f[0] + os.sep).startswith(t[0] + os.sep) or (t[0] + os.sep).startswith(f[0] + os.sep) for f in found):
+            found.append(t)
     if not found and _has_sources(top):
         found.append((top, "source files at the root", []))
     return found
@@ -343,7 +371,7 @@ def setup(dirs, args):
         svcs = detect_services(top)
     out = []
     if not svcs:
-        return "no Java or TypeScript/JavaScript sources found here; nothing to index"
+        return "no Java, TypeScript/JavaScript or Python sources found here; nothing to index"
     out.append("services:" + "".join(
         f"\n  {os.path.relpath(d, top)}  ({why})" + (f"\n    with shared modules: {', '.join(os.path.relpath(l, top) for l in libs)}" if libs else "")
         for d, why, libs in svcs))
@@ -430,7 +458,7 @@ description: Set up graphwine, a code index that answers where code is, who call
 
 # Set up graphwine in this repo
 
-graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like) so you can answer call-graph questions (who calls this, what an endpoint reaches, what a change affects) in a few lines. It works next to grep, not instead of it.
+graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, TypeScript and JavaScript with NestJS, Express, Fastify and the like, Python with FastAPI, Flask, Django, Celery and the like) so you can answer call-graph questions (who calls this, what an endpoint reaches, what a change affects) in a few lines. It works next to grep, not instead of it.
 
 1. Check that `gw` is installed: run `gw --help`. If it is missing, try `python3 -m graphwine --help` (`python -m graphwine --help` on Windows).
    If that works, graphwine is installed but pip's scripts folder is not on PATH: tell the user to add it (README, "If gw is not found") and stop, because the hooks setup adds need `gw` on PATH.
@@ -439,7 +467,7 @@ graphwine (`gw`) indexes the backend services in a repo (Java and Spring Boot, T
    Don't install it yourself unless they ask.
 2. From the repo root, run `gw setup --dry-run`. It lists the backend services it found and what it will change.
    Check the list against the repo: each entry should be a backend service (its own server or Spring Boot app), not a frontend app or the whole repo when the repo holds several apps. If one is missing or wrong, pass the service folders yourself: `gw setup --dry-run path/one path/two`.
-   If the repo has no Java or TypeScript/JavaScript backend, tell the user graphwine can't help here yet and stop.
+   If the repo has no Java, TypeScript/JavaScript or Python code, tell the user graphwine can't help here yet and stop.
 3. Run `gw setup` (with the same folders, if you passed any). It:
    - indexes each service; the index lives in `<service>/.graphwine/` and git-ignores itself,
    - writes a gw instruction block into CLAUDE.md (and AGENTS.md if the repo has one), between graphwine markers,

@@ -17,6 +17,7 @@ from collections import defaultdict
 
 KINDS = ("call", "dispatch")
 _LOOPVAR = [
+    re.compile(r"\bfor\s+([\w\s,]+?)\s+in\b"),  # Python
     re.compile(r"for\s*\(\s*(?:const|let|var|final)?\s*(?:[\w<>\[\]?,.]+\s+)?\[?\s*([\w\s,]+?)\s*\]?\s+(?:of|in)\b"),
     re.compile(r"for\s*\(\s*(?:final\s+)?[\w<>\[\]?,.]+\s+(\w+)\s*:"),
     re.compile(r"\(\s*\[?\s*([\w\s,]+?)\s*\]?\s*(?::\s*[\w<>\[\]|, ]+)?\)\s*=>"),
@@ -25,7 +26,7 @@ _LOOPVAR = [
     re.compile(r"(?<![\w.])(\w+)\s*->"),
 ]
 _ITER = r"(?:\b{p}\s*\.\s*(?:stream|forEach|map|flatMap|filter|find|some|every|reduce|entrySet|keySet|values|iterator|length|size)\b" \
-        r"|(?:Object\.(?:keys|values|entries)|Array\.from)\s*\(\s*{p}\b|\bfor\s*\([^)]*(?:\bof\b|\bin\b|:)\s*{p}\b)"
+        r"|(?:Object\.(?:keys|values|entries)|Array\.from)\s*\(\s*{p}\b|\bfor\s*\([^)]*(?:\bof\b|\bin\b|:)\s*{p}\b|\bfor\s+[\w\s,]+?\s+in\s+(?:\w+\(\s*)?{p}\b)"
 _VISITED = re.compile(r"\b(visited|seen|memo|cache|done)\b", re.I)
 
 
@@ -111,7 +112,7 @@ def _pnames(params):
             destr = True
             names += [re.split(r"[:=]", x)[0].strip() for x in nm.strip("{} ").split(",") if x.strip()]
         else:
-            names.append(re.sub(r"^\.\.\.|[?=].*$", "", nm).strip())
+            names.append(re.sub(r"^\.\.\.|^\*+|[?=].*$", "", nm).strip())
     return names, destr
 
 
@@ -136,13 +137,13 @@ def _args(callee, text, names, destr):
 
 
 def _root(expr):
-    m = re.match(r"\s*(?:this\.)?([A-Za-z_$][\w$]*)", expr)
+    m = re.match(r"\s*(?:this\.|self\.)?([A-Za-z_$][\w$]*)", expr)
     return m.group(1) if m else ""
 
 
 def _classify_arg(p, a, names, loopvars):
     a = a.strip()
-    if a == p or a == f"this.{p}":
+    if a in (p, f"this.{p}", f"self.{p}"):
         return "same"
     if re.search(rf"\b{re.escape(p)}\s*(?:\+\+|--)|(?:\+\+|--)\s*{re.escape(p)}\b|\b{re.escape(p)}\s*[-+]\s*\d+\b", a):
         return "step+" if re.search(r"\+\s*\d|\+\+", a) else "step-"
@@ -177,6 +178,9 @@ def _guard_limit(p, body):
 def analyze(nodes, edges, read):
     """{function key: recursion info} for every function that calls itself or is in a call cycle.
     read(path) gives a file's lines."""
+    # super().save() calls the parent's version, whose dispatch back to this override is not a loop
+    edges = [e for e in edges if not (e.get("sup") and any(x["src"] == e["dst"] and x["dst"] == e["src"] and x["kind"] == "dispatch" for x in edges))] \
+        if any(e.get("sup") for e in edges) else edges
     groups = sccs(nodes, edges)
     member = {k: grp for grp in groups for k in grp}
     selfs = {e["src"] for e in edges if e["src"] == e["dst"] and e["kind"] in KINDS

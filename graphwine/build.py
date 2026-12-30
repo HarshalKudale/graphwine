@@ -1,4 +1,3 @@
-from collections import Counter
 """Index a service: parse changed files, resolve calls, find entry points, merge per-entry maps
 into one vine, lay it out in 2D and save everything to .graphwine/graph.db."""
 import hashlib
@@ -9,15 +8,30 @@ import os
 import re
 import sqlite3
 import time
-from collections import defaultdict, deque
+import sys
+from collections import Counter, defaultdict, deque
 
-from . import java, node, recur, spring, ts
+from . import java, node, py, recur, spring, ts
 from .java import base_type, type_args
+from .pygraph import PyMixin
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
 
-XV = "33"  # extractor output version; a change re-parses every file
+
+
+def code_version():
+    """A fingerprint of graphwine's own code: after an upgrade every index is rebuilt, so nobody has to remember to."""
+    h = hashlib.sha1()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(os.listdir(here)):
+        if f.endswith(".py"):
+            with open(os.path.join(here, f), "rb") as fh:
+                h.update(fh.read())
+    return h.hexdigest()[:12]
+
+
 SKIP_DIRS = {".git", ".graphwine", "target", "build", "out", "node_modules", ".idea", ".gradle", "bin", ".mvn", "dist",
-             "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__"}
+             "coverage", ".next", ".nuxt", ".turbo", ".cache", ".angular", ".nx", ".svelte-kit", ".output", "__snapshots__",
+             "__pycache__", "site-packages", "venv", "virtualenv"}
 SCHEMA = """
 create table if not exists meta(k text primary key, v text);
 create table if not exists files(path text primary key, mtime real, size int, lib int, data text);
@@ -39,6 +53,8 @@ create table if not exists facc(fn text, owner text, field text, mode text, line
 create table if not exists flines(cid text primary key, lines text, cols text);
 create table if not exists config(key text, dflt text, cid text, field text, kind text);
 create index if not exists fa_owner on facc(owner, field);
+create table if not exists imports(src text, dst text, names text);
+create index if not exists im_dst on imports(dst);
 """
 COMMON = {"get", "set", "map", "of", "apply", "accept", "equals", "hashCode", "toString", "size", "add", "put",
           "build", "builder", "stream", "collect", "filter", "forEach", "isEmpty", "contains", "remove", "test",
@@ -94,8 +110,16 @@ def connect(root):
     if not os.path.exists(ign):  # the index is local state: keep it out of git without touching the repo's .gitignore
         with open(ign, "w", encoding="utf8") as fh:
             fh.write("*\n")
-    con = sqlite3.connect(db_path(root))
-    con.executescript(SCHEMA)
+    try:
+        con = _open(root)
+    except sqlite3.OperationalError:
+        raise  # locked, read-only, disk full: the index itself may be fine
+    except sqlite3.DatabaseError:  # truncated or overwritten: it is only a cache, so build it again
+        print("(the index was damaged; rebuilding it)", file=sys.stderr)
+        for ext in ("", "-journal", "-wal", "-shm"):
+            if os.path.exists(db_path(root) + ext):
+                os.remove(db_path(root) + ext)
+        con = _open(root)
     for alt in ("alter table edges add column via text", "alter table sites add column tgt text",
                 "alter table edges add column req text", "alter table edges add column off text",
                 "alter table edges add column lines text", "alter table sites add column argc int"):
@@ -110,6 +134,17 @@ def connect(root):
     return con
 
 
+def _open(root):
+    # another gw (the git hook's background refresh) may be writing: wait for it instead of failing
+    con = sqlite3.connect(db_path(root), timeout=60)
+    try:
+        con.executescript(SCHEMA)
+    except sqlite3.DatabaseError:
+        con.close()
+        raise
+    return con
+
+
 def src_lines(path):
     """A file's lines, numbered the way the parser numbers them: split on \\n only, a trailing \\r dropped.
     [] when the file can't be read."""
@@ -121,52 +156,122 @@ def src_lines(path):
     return [x[:-1] if x.endswith("\r") else x for x in data.decode("utf-8", "replace").split("\n")]
 
 
+FRONTEND = re.compile(rb'"(vue|react|react-dom|@angular/core|svelte|solid-js|preact)"\s*:')
+OTHER_ROOTS = ("pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py", "manage.py")
+
+
+def _frontend(base):
+    """A browser app kept inside a Java or Python service: its package.json names a UI framework."""
+    try:
+        with open(os.path.join(base, "package.json"), "rb") as fh:
+            return bool(FRONTEND.search(fh.read()))
+    except OSError:
+        return False
+
+
 def discover(dirs):
     out = {}
     for d, lib in dirs:
+        backend = any(os.path.exists(os.path.join(d, x)) for x in OTHER_ROOTS)
         for base, subdirs, files in os.walk(d):
+            if backend and base != d and "package.json" in files and _frontend(base):
+                subdirs[:] = []
+                continue
+            if "pyvenv.cfg" in files:  # a virtual environment, whatever its name
+                subdirs[:] = []
+                continue
             subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS and not s.startswith(".")]
+            migrations = re.search(r"[/\\](migrations|alembic)([/\\]versions)?$", base) is not None  # generated history, not the app
             web = re.search(r"[/\\](resources|webapp)([/\\]|$)", base) is not None
             for f in files:
-                if f.endswith(".java") or (ts.is_source(f) and not web):
+                if f.endswith(".java") or (ts.is_source(f) and not web) or (py.is_source(f) and not migrations):
                     p = os.path.join(base, f)
-                    st = os.stat(p)
+                    try:
+                        st = os.stat(p)
+                    except OSError:  # a dangling symlink (an Emacs lock file), or deleted while we walk
+                        continue
                     out[os.path.abspath(p)] = (st.st_mtime, st.st_size, lib)
     return out
 
 
-def get_roots(con, root=None, libs=None):
-    row = con.execute("select v from meta where k='roots'").fetchone()
-    if root is not None:
-        roots = [[os.path.abspath(root), 0]] + [[os.path.abspath(l), 1] for l in (libs or [])]
-        con.execute("insert or replace into meta values('roots', ?)", (json.dumps(roots),))
-        return roots
-    return json.loads(row[0]) if row else []
+def get_roots(con, root, libs=None):
+    """[[dir, is library]]: the service and its shared modules. Kept in roots.json too, relative to the service, so
+    a rebuilt index still knows its libraries and a repo that was moved or copied points at its own files."""
+    side = os.path.join(root, ".graphwine", "roots.json")
+    here = os.path.abspath(root)
+    if libs is None:
+        row = con.execute("select v from meta where k='roots'").fetchone()
+        old = json.loads(row[0]) if row else []
+        if old and old[0][0] == here and os.path.exists(side):
+            return old
+        try:
+            with open(side, encoding="utf8") as fh:
+                libs = [os.path.normpath(os.path.join(here, l)) for l in json.load(fh)["libs"]]
+        except (OSError, ValueError, KeyError, TypeError):  # an index from before roots.json
+            libs = [os.path.normpath(os.path.join(here, _rel(l, old[0][0]))) for l, lib in old if lib]
+    roots = [[here, 0]] + [[os.path.abspath(l), 1] for l in libs]
+    con.execute("insert or replace into meta values('roots', ?)", (json.dumps(roots),))
+    with open(side, "w", encoding="utf8") as fh:
+        json.dump({"libs": [_rel(l, here) for l, lib in roots if lib]}, fh)
+    return roots
+
+
+def _rel(p, base):
+    try:
+        return os.path.relpath(p, base)
+    except ValueError:  # another drive on Windows
+        return p
+
+
+def extract(path, data):
+    if path.endswith(".java"):
+        return java.extract(path, data)
+    if path.endswith(".py"):
+        return py.extract(path, data)
+    return ts.extract(path, data)
 
 
 def ensure(root, libs=None, force=False, quiet=False):
     """Bring the index up to date. Cheap when nothing changed: one stat per file."""
     t0 = time.time()
     con = connect(root)
-    roots = get_roots(con, root if (libs is not None or not con.execute("select v from meta where k='roots'").fetchone()) else None, libs)
+    roots = get_roots(con, root, libs)
     on_disk = discover(roots)
     known = {r[0]: (r[1], r[2]) for r in con.execute("select path, mtime, size from files")}
     xv = con.execute("select v from meta where k='xv'").fetchone()
-    force = force or not xv or xv[0] != XV
+    version = code_version()
+    force = force or not xv or xv[0] != version
     changed = [p for p, (m, s, _) in on_disk.items() if force or known.get(p) != (m, s)]
     gone = [p for p in known if p not in on_disk]
-    if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
+    if not changed and not gone and con.execute("select 1 from meta where k='built_at'").fetchone():
         return con, 0
     for p in gone:
         con.execute("delete from files where path=?", (p,))
-    for p in changed:
+    row = con.execute("select v from meta where k='skipped'").fetchone()
+    skipped = {p: why for p, why in (json.loads(row[0]) if row else {}).items() if p in on_disk and p not in changed}
+    for p in list(changed):
         m, s, lib = on_disk[p]
-        with open(p, "rb") as fh:
-            data = java.extract(p, fh.read()) if p.endswith(".java") else ts.extract(p, fh.read())
+        try:
+            with open(p, "rb") as fh:
+                src = fh.read()
+        except OSError as e:  # try again next time: fixing permissions doesn't change a file's time
+            skipped[p] = e.strerror or "can't be read"
+            changed.remove(p)
+            con.execute("delete from files where path=?", (p,))
+            continue
+        try:
+            data = extract(p, src)
+        except Exception as e:  # one odd file must not take the whole index down
+            skipped[p] = f"parser failed: {type(e).__name__}"
+            data = extract(p, b"")
         con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, zlib.compress(marshal.dumps(data), 1)))
+    con.execute("insert or replace into meta values('skipped', ?)", (json.dumps(skipped),))
+    if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
+        con.commit()
+        return con, 0
     files = [(r[0], r[1], marshal.loads(zlib.decompress(r[2]))) for r in con.execute("select path, lib, data from files")]
     Graph(files, os.path.abspath(root), roots).save(con)
-    con.execute("insert or replace into meta values('xv', ?)", (XV,))
+    con.execute("insert or replace into meta values('xv', ?)", (version,))
     con.execute("insert or replace into meta values('built_at', ?)", (str(time.time()),))
     con.execute("insert or replace into meta values('build_ms', ?)", (str(int((time.time() - t0) * 1000)),))
     con.commit()
@@ -195,22 +300,25 @@ def expand_annots(annots, meta, depth=0):
     return out
 
 
-class Graph(TSMixin):
+class Graph(TSMixin, PyMixin):
     def __init__(self, files, root, roots=()):
         self.root = root
         self.types = {}          # fqn -> type dict (+ file ctx)
         self.simple = defaultdict(list)
         self.by_pkg = defaultdict(set)
-        self.prep_ts(files, roots or [[root, 0]])
+        self._roots = roots or [[root, 0]]
+        self.srcfiles = {p: f for p, _, f in files}
+        self.prep_ts(files, self._roots)
+        self.prep_py(files, self._roots)
         meta = self.meta_annotations(files)
         for path, lib, f in files:
-            tsf = f.get("lang") == "ts"
-            is_test = ts.is_test_path(path) if tsf else "/src/test/" in path.replace("\\", "/")
+            lang = f.get("lang")
+            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
                          static_imports=f["static_imports"], lib=lib, test=is_test, **f.get("tsctx", {}))
-                if meta and not tsf:  # composed annotations (@AnonymousPostMapping = @RequestMapping(method=POST)): add what they stand for
+                if meta and not lang:  # composed annotations (@AnonymousPostMapping = @RequestMapping(method=POST)): add what they stand for
                     t["annots"] = expand_annots(t["annots"], meta)
                     t["methods"] = [dict(m, annots=expand_annots(m["annots"], meta)) if any(a[0] in meta for a in m["annots"]) else m
                                     for m in t["methods"]]
@@ -223,6 +331,7 @@ class Graph(TSMixin):
         self.resolve_supers()
         self.make_nodes()
         self.ts_find_entries()
+        self.py_find_entries()
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
@@ -232,7 +341,7 @@ class Graph(TSMixin):
         """Project annotation types that carry a Spring annotation themselves (a composed annotation), by simple name."""
         meta = {}
         for _, _, f in files:
-            if f.get("lang") == "ts":
+            if f.get("lang"):
                 continue
             for t in f["types"]:
                 if t["kind"] == "annotation" and t["annots"]:
@@ -245,6 +354,8 @@ class Graph(TSMixin):
     def resolve_type(self, name, ctx):
         if not name:
             return None
+        if ctx is not None and ctx.get("lang") == "py":
+            return self.py_type(name, ctx)
         raw = re.sub(r"<.*>", "", name).replace("[]", "").replace("...", "").strip()
         if not raw:
             return None
@@ -360,7 +471,7 @@ class Graph(TSMixin):
         self._mbgk = set()
         for fqn, t in self.types.items():
             ext = self.all_ext_supers(fqn)
-            self.repo[fqn] = not spring.is_mapstruct(t) and (t.get("lang") != "ts" and spring.is_repo_iface(t, ext) or (t.get("lang") != "ts" and
+            self.repo[fqn] = not spring.is_mapstruct(t) and (not t.get("lang") and spring.is_repo_iface(t, ext) or (not t.get("lang") and
                 t["kind"] == "interface" and not t["test"] and re.search(r"(Mapper|Dao|DAO|Repository)$", t["name"]) is not None
                 and not self.all_subs(fqn) and not any(not mm["abstract"] for mm in t["methods"])))
             feign = {a[0]: a[1] for a in t["annots"]}.get("FeignClient")
@@ -378,7 +489,9 @@ class Graph(TSMixin):
                 kind = "fn"
                 label = ""
                 if t["test"]:
-                    if not any(a[0] in spring.TEST_ANNOTS for a in m["annots"]):
+                    if any(a[0] == "TestHelper" for a in m["annots"]):  # a fixture or helper: tests reach code through it
+                        sub = "helper"
+                    elif not any(a[0] in spring.TEST_ANNOTS for a in m["annots"]):
                         continue
                     kind = "test"
                 elif self.repo[fqn]:
@@ -406,6 +519,8 @@ class Graph(TSMixin):
                     ret = re.sub(r"\s+", " ", m["ret"] or "")
                     ret = ret if len(ret) <= 60 else ret[:57] + "…"
                     sig = (pre + " " if pre else "") + f"{shown}({params})" + (f": {ret}" if ret else "")
+                elif t.get("lang") == "py":
+                    sig = ("async " if "async" in m["mods"] else "") + py.signature(shown, m["params"], m["ret"])
                 else:
                     params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
                     sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
@@ -415,7 +530,7 @@ class Graph(TSMixin):
                     "params": m["params"], "file": t["file"], "line": m["line"], "end": m["end"], "owner": fqn,
                     "pkg": t["pkg"], "doc": m["doc"], "label": label, "hash": m["hash"], "loc": m["loc"],
                     "throws": m["throws"], "lib": t["lib"], "m": m, "t": t, "facts": [],
-                    "tags": [a[0] for a in m["annots"]],
+                    "tags": [a[0] for a in m["annots"] if a[0] != "TestHelper"],
                 }
 
     def alt_bases(self, n):
@@ -467,7 +582,7 @@ class Graph(TSMixin):
             cands.append((name, "w"))   # builder or fluent setter: X.builder().name(..), x.name(..)
         for f, mode in cands:
             ft, owner = self.field_type(fqn, f)
-            if ft is None or owner is None or owner.get("lang") == "ts":
+            if ft is None or owner is None or owner.get("lang"):
                 continue
             if argc == 0 and mode == "r" and not name.startswith(("get", "is")) and owner["kind"] != "record" \
                     and not any(a[0] == "Accessors" for a in owner["annots"]):
@@ -487,6 +602,8 @@ class Graph(TSMixin):
         """Returns (type_string, ctx_type_for_resolving) or (None, None)."""
         if depth > 8:
             return None, None
+        if ctx is not None and ctx.get("lang") == "py":
+            return self.py_typeof(r, ctx, m)
         k = r[0]
         if k == "this":
             return ctx["fqn"], None
@@ -587,7 +704,7 @@ class Graph(TSMixin):
                 continue
             exact = [x for x in ms if argc < 0 or len(x[0]["params"]) == argc or
                      (x[0]["params"] and x[0]["params"][-1][0].endswith("...") and argc >= len(x[0]["params"]) - 1)]
-            best = exact or ([] if name == "<init>" and self.types.get(c, {}).get("lang") != "ts" else ms)
+            best = exact or ([] if name == "<init>" and not self.types.get(c, {}).get("lang") else ms)
             break
         self._lk[ck] = best
         return best
@@ -640,7 +757,7 @@ class Graph(TSMixin):
         if not hasattr(self, "_cby"):
             self._cby = defaultdict(list)
             for t in self.types.values():
-                if t.get("lang") != "ts":
+                if not t.get("lang"):
                     for k in t.get("consts", {}):
                         self._cby[k].append(t)
         own = self._cby.get(ref, [])
@@ -651,7 +768,7 @@ class Graph(TSMixin):
     def render_consts(self, text, ctx, depth=0):
         """Fill {NAME} and {Type.NAME} holes in a built string with the constants' values, so a URL made of
         Consts.BASE + Consts.USERS reads as the real path. Holes that are not constants stay as they are."""
-        if depth > 4 or "{" not in text or ctx is None or ctx.get("lang") == "ts":
+        if depth > 4 or "{" not in text or ctx is None or ctx.get("lang"):
             return text
 
         def sub(mm):
@@ -753,6 +870,7 @@ class Graph(TSMixin):
                                 self.resolve_one(key, t, m, lit, args[i], -1, line, cond, None, names, [], via=hk)
         if self.has_ts:
             self.ts_wrappers()
+        self.py_extra_edges()
 
     def by_args(self, hits, args, t, m):
         """Pick overloads whose parameter types fit the argument types we can tell."""
@@ -788,6 +906,8 @@ class Graph(TSMixin):
     def resolve_one(self, key, t, m, name, r, argc, line, cond, a0, names, args=(), via=None, raw=None, opts=None):
         # --- externals that hang off library types (not from test code: test clients are not dependencies) ---
         is_test = self.nodes[key]["kind"] == "test"
+        if t.get("lang") == "py":
+            return self.py_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {})
         tsx = t.get("lang") == "ts"
         self._opts = opts or {}
         if tsx and not is_test and name != "<init>" and self.ts_ext(key, t, m, name, r, argc, line, cond, a0, args, raw, opts or {}):
@@ -913,7 +1033,7 @@ class Graph(TSMixin):
             hits = self.by_args(self.lookup(fq, name, argc), args, t, m)
             if hits:
                 return self.link(key, hits, line, conf, cond, via)
-            if fq in self.types and self.types[fq].get("lang") != "ts" and self.note_field(key, fq, name, argc, line, r):
+            if fq in self.types and not self.types[fq].get("lang") and self.note_field(key, fq, name, argc, line, r):
                 return True   # a generated getter or setter (Lombok, record): a field read or write, not a call
             if self.repo.get(fq):
                 ext = self.all_ext_supers(fq)
@@ -970,7 +1090,7 @@ class Graph(TSMixin):
         if not hasattr(self, "_jl"):
             self._jl = defaultdict(list)
             for fqn, t in self.types.items():
-                if t.get("lang") == "ts" or t["test"]:
+                if t.get("lang") or t["test"]:
                     continue
                 for mm, k in self.methods.get(fqn, []):
                     an = {a[0]: a[1] for a in mm["annots"]}
@@ -1004,17 +1124,19 @@ class Graph(TSMixin):
                 m, t = n["m"], n["t"]
                 if m is None or t["test"] or n["kind"] != "fn":
                     continue
-                e = spring.entry_for(t, m, t["annots"]) if t.get("lang") != "ts" else self.ts_entries.get(k)
+                e = (self.py_entries if t.get("lang") == "py" else self.ts_entries).get(k) if t.get("lang") else spring.entry_for(t, m, t["annots"])
                 if e and e[0] == "http":
                     self._routes.append((k, e[1]))
         for k, lab in self._routes:
-            v, path = lab.split(" ", 1)
-            if verb and v not in (verb, "ANY"):
+            vs, _, paths = lab.partition(" ")
+            if verb and not {verb, "ANY"} & set(vs.split("|")):
                 continue
-            pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*|:[A-Za-z_]\w*(?:\\\?)?", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
-            if re.match(pat, url):
-                if best is None or len(path) > len(best[1]):
-                    best = (k, path)
+            for path in paths.split(", "):
+                pat = "^" + re.sub(r"\\\{[^}]*\\\}|\\\*|:[A-Za-z_]\w*(?:\\\?)?", "[^/]+", re.escape(path.rstrip("/") or "/")) + "$"
+                # the most literal route wins: /users/me over /users/{id}
+                rank = (-len(re.findall(r"\{|\*|/:", path)), len(path))
+                if re.match(pat, url) and (best is None or rank > best[1]):
+                    best = (k, rank)
         return best[0] if best else None
 
     def link(self, key, hits, line, conf, cond, via=None):
@@ -1071,6 +1193,12 @@ class Graph(TSMixin):
                     n["label"] = e[1]
                     self.entry[key] = e
                 continue
+            if t.get("lang") == "py":
+                e = self.py_entries.get(key)
+                if e:
+                    n["kind"], n["label"] = "entry", e[1]
+                    self.entry[key] = e
+                continue
             e = spring.entry_for(t, m, t["annots"])
             override = "Override" in n["tags"]
             ext = self.all_ext_supers(t["fqn"]) if override or m["name"] in ("run", "afterPropertiesSet") else set()
@@ -1103,6 +1231,26 @@ class Graph(TSMixin):
                     return True
         return False
 
+    def file_imports(self):
+        """{(importing file, imported file): the names it takes}, for imports that stay in the project."""
+        out = defaultdict(set)
+        for path, f in self.srcfiles.items():
+            if f.get("lang") == "py":
+                for a, b, nm in self.py_file_imports(path, f):
+                    out[(a, b)].add(nm)
+            elif f.get("lang") == "ts":
+                for _, name, spec in f["rawimports"]:
+                    tgt = self.resolve_spec(path, spec)
+                    if tgt:
+                        out[(path, tgt)].add(name)
+            else:
+                for imp in f["imports"] + f["static_imports"]:
+                    for fqn in (imp, imp.rpartition(".")[0]):  # a.b.C, or a static a.b.C.member
+                        if fqn in self.types:
+                            out[(path, self.types[fqn]["file"])].add(fqn.rpartition(".")[2])
+                            break
+        return {k: v for k, v in out.items() if k[0] != k[1]}
+
     def save(self, con):
         out = defaultdict(list)
         inn = defaultdict(list)
@@ -1111,7 +1259,8 @@ class Graph(TSMixin):
                 continue
             out[e["src"]].append(e)
             inn[e["dst"]].append(e)
-        test_keys = [k for k, n in self.nodes.items() if n["kind"] == "test"]
+        helper = {k for k, n in self.nodes.items() if n["kind"] == "test" and n["sub"] == "helper"}
+        test_keys = [k for k, n in self.nodes.items() if n["kind"] == "test" and k not in helper]
         flow = lambda k: [e["dst"] for e in out[k] if self.nodes[e["dst"]]["kind"] != "test"]
         # per-entry maps, merged by key into the vine
         reach = defaultdict(set)
@@ -1174,11 +1323,11 @@ class Graph(TSMixin):
                     continue
                 for e in out[x]:
                     y = e["dst"]
-                    if y not in seen and self.nodes[y]["kind"] != "test":
-                        seen[y] = seen[x] + 1
+                    if y not in seen and (self.nodes[y]["kind"] != "test" or y in helper):
+                        seen[y] = seen[x] + (0 if y in helper else 1)
                         q.append(y)
             for y, d in seen.items():
-                if d:
+                if d and y not in helper:
                     tests.append((ids[tk], ids[y], d))
         # layers: longest path from entries (back edges dropped), externals in the last column
         vine = [k for k in self.nodes if reach[k] and self.nodes[k]["kind"] not in ("test",) and self.nodes[k]["sub"] != "acc"]
@@ -1242,6 +1391,7 @@ class Graph(TSMixin):
         con.execute("delete from facc")
         con.execute("delete from config")
         con.execute("delete from flines")
+        con.execute("delete from imports")
         try:
             con.execute("delete from fts")
         except sqlite3.OperationalError:
@@ -1267,7 +1417,7 @@ class Graph(TSMixin):
         owners = {n["owner"] for n in self.nodes.values()}
         used = self.used_types(owners, live)
         for fqn, t in self.types.items():
-            if t["lib"] and fqn not in owners and fqn not in used and not (t.get("lang") == "ts" and t["kind"] != "module"):
+            if t["lib"] and fqn not in owners and fqn not in used and not (t.get("lang") and t["kind"] != "module"):
                 continue
             cids[fqn] = short_id("c:" + fqn, taken)
         fcount = defaultdict(int)
@@ -1284,7 +1434,7 @@ class Graph(TSMixin):
                          cids.get(parent, ""), json.dumps(t["annots"]), json.dumps(t["extends"]),
                          json.dumps(t["implements"]), json.dumps(
                              {n: (t.get("fraw", {}).get(n) or ty) + ("?" if n in t.get("fopt", ()) else "") for n, ty in t["fields"].items()}
-                             if t.get("lang") == "ts" else t["fields"]), t["pkg"], fcount[fqn]))
+                             if t.get("lang") else t["fields"]), t["pkg"], fcount[fqn]))
         for k, n in self.nodes.items():
             i = ids[k]
             x, y = pos.get(k, (-1, -1))
@@ -1308,6 +1458,7 @@ class Graph(TSMixin):
                         (ids[e["src"]], ids[e["dst"]], e["kind"], e["line"], e["conf"], e["cond"], e["n"],
                          ids.get(e.get("via"), ""), ",".join(sorted(e.get("req", ()))), ",".join(sorted(e.get("off", ()))),
                          ",".join(str(x) for x in sorted(set(e.get("lines") or ([e["line"]] if e["line"] else []))))))
+        con.executemany("insert into imports values(?,?,?)", [(rel(a), rel(b), ",".join(sorted(ns))) for (a, b), ns in self.file_imports().items()])
         con.executemany("insert into sites(file, line, name, tgt) values(?,?,?,?)",
                         [(rel(f), ln, nm, ids.get(tk, tk)) for f, ln, nm, tk in self.sites])
         typed = {(a, b, c) for a, b, c, _ in self.sites}
@@ -1334,7 +1485,7 @@ class Graph(TSMixin):
         out = []
         for fqn, cid in cids.items():
             t = self.types[fqn]
-            if t.get("lang") == "ts":
+            if t.get("lang"):
                 continue
             for f, v in t["consts"].items():
                 if isinstance(v, str) and v.startswith("${") and v.endswith("}"):
@@ -1351,7 +1502,7 @@ class Graph(TSMixin):
                     key = (pre + "." if pre else "") + kebab(f)
                     nfq = self.resolve_type(ft, tt)
                     nt = self.types.get(nfq) if nfq else None
-                    if nt and nt.get("lang") != "ts" and nt["kind"] == "class" and depth < 3 and nfq in cids and nt["fields"]:
+                    if nt and not nt.get("lang") and nt["kind"] == "class" and depth < 3 and nfq in cids and nt["fields"]:
                         walk(nt, key, depth + 1)
                     else:
                         out.append((key, "", cids.get(tt["fqn"], cid), f, "props"))
@@ -1365,7 +1516,7 @@ class Graph(TSMixin):
         seeds = set(o for _, o, _, _, _ in self.facc)
         for k in live:
             n = self.nodes[k]
-            if n.get("m") is None or n["t"].get("lang") == "ts":
+            if n.get("m") is None or n["t"].get("lang"):
                 continue
             ctx = n["t"]
             for ty in [n["ret"]] + [p[0] for p in n["params"]]:
@@ -1381,7 +1532,7 @@ class Graph(TSMixin):
                             seeds.add(fq)
         for o in owners:  # field types of kept classes (an entity's @ManyToOne Dept dept)
             t = self.types.get(o)
-            if t and t.get("lang") != "ts":
+            if t and not t.get("lang"):
                 for ft in t["fields"].values():
                     for part in [ft] + type_args(ft):
                         fq = self.resolve_type(part, t)
@@ -1391,7 +1542,7 @@ class Graph(TSMixin):
         q = deque(seeds)
         while q:
             fq = q.popleft()
-            if fq in used or fq not in self.types or self.types[fq].get("lang") == "ts":
+            if fq in used or fq not in self.types or self.types[fq].get("lang"):
                 continue
             used.add(fq)
             q.extend(self.supers(fq))
@@ -1412,7 +1563,7 @@ class Graph(TSMixin):
                     stems.setdefault(st, set()).add(fq)
         simple = {self.types[fq]["name"].split(".")[-1] for fq in used}
         for fq, t in self.types.items():
-            if fq in used or t.get("lang") == "ts" or t["test"]:
+            if fq in used or t.get("lang") or t["test"]:
                 continue
             sups = t["extends"] + t["implements"]
             if t["kind"] == "interface" and re.search(r"(Mapper|Convert|Converter|Assembler)$", t["name"]) and \
@@ -1447,7 +1598,7 @@ class Graph(TSMixin):
     @staticmethod
     def reflective(n):
         m = n["m"]
-        return bool(m) and any(c[0] in ("getMethod", "getDeclaredMethod", "invoke", "newInstance", "forName") for c in m["calls"])
+        return bool(m) and n["t"].get("lang") != "py" and any(c[0] in ("getMethod", "getDeclaredMethod", "invoke", "newInstance", "forName") for c in m["calls"])
 
     def summarize(self, k, n, out):
         if n["kind"] == "ext":

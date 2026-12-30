@@ -4,7 +4,7 @@ import os
 import re
 from collections import defaultdict
 
-CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py")
 CODE_GLOBS = ["*" + e for e in CODE_EXTS]  # git pathspecs for `gw changed`
 
 
@@ -105,6 +105,78 @@ def _block_end(txt, start, hi):
     return hi
 
 
+def py_headers(txt, lo, ln):
+    """Python block headers (if, for, try ...) that line ln is inside, innermost first, scanning back to lo."""
+    ind = lambda s: len(s) - len(s.lstrip())
+    out, cur = [], ind(txt[ln - 1]) if 0 < ln <= len(txt) else 0
+    for k in range(ln - 1, lo - 1, -1):
+        s = txt[k - 1]
+        if not s.strip() or s.lstrip().startswith("#") or ind(s) >= cur:
+            continue
+        if re.match(r"\s*(async\s+)?(if|elif|else|for|while|with|try|except|finally|match|case)\b", s):
+            end = k  # a header can run over several lines: ln may still be part of it
+            while end < ln and not re.search(r":\s*(#.*)?$", txt[end - 1]):
+                end += 1
+            if end < ln:
+                out.append((k, " ".join(x.strip() for x in txt[k - 1:end])))
+                cur = ind(s)
+        elif re.match(r"\s*(async\s+)?(def|class)\b", s):
+            break
+    return out
+
+
+def py_if(txt, lo, ln):
+    """The innermost condition line ln runs under: 'user is None', 'else', or ''."""
+    for k, head in py_headers(txt, lo, ln):
+        m = re.match(r"(?:if|elif)\s+(.*?):\s*(?:#.*)?$", head)
+        if m:
+            return re.sub(r"\s+", " ", m.group(1))[:120]
+        if head.startswith("else"):
+            col = len(txt[k - 1]) - len(txt[k - 1].lstrip())
+            up = next((txt[j - 1].strip() for j in range(k - 1, lo - 1, -1) if txt[j - 1].strip() and len(txt[j - 1]) - len(txt[j - 1].lstrip()) == col
+                       and re.match(r"\s*(async\s+)?(if|elif|for|while|try|except)\b", txt[j - 1])), "")
+            if up.startswith(("if", "elif")):
+                return "else"
+    return ""
+
+
+def py_guards(txt, start, ln):
+    """`if ..:` checks before line ln whose block raises or returns: each one was passed on the way."""
+    ind = lambda s: len(s) - len(s.lstrip())
+    out = []
+    for k in range(start, ln):
+        m = re.match(r"\s*if\s+(.*?):\s*(?:#.*)?$", txt[k - 1])
+        if not m:
+            continue
+        body = []
+        for j in range(k + 1, len(txt) + 1):
+            if txt[j - 1].strip() and ind(txt[j - 1]) <= ind(txt[k - 1]):
+                break
+            body.append(j)
+        if not body or body[-1] >= ln:
+            continue
+        last = next((txt[j - 1].strip() for j in body if re.match(r"\s*(raise|return|continue|break)\b", txt[j - 1]) and ind(txt[j - 1]) == ind(txt[body[0] - 1])), "")
+        if last.startswith(("raise", "return")):
+            r = re.match(r"raise\s+([\w.]+)", last)
+            out.append(f":{k} if {m.group(1)[:80]}: " + (f"raises {r.group(1)}" if r else "raises" if last.startswith("raise") else "returns"))
+    return out
+
+
+def py_fate(txt, lo, ln):
+    """What happens to a message on line ln of a Python function: raised, logged or returned, and in which handler."""
+    for k in range(ln, max(lo, ln - 5) - 1, -1):
+        s = txt[k - 1].strip()
+        m = re.match(r"raise\s+([\w.]+)", s)
+        lg = re.search(r"\b(?:self\.)?(?:logger|logging|log|LOG|LOGGER|_logger)\.(\w+)\(", s)
+        what = f"raised as {m.group(1)}" if m else f"logged ({lg.group(0)[:-1]}), not raised" if lg else "returned, not raised" if s.startswith("return") else ""
+        if what:
+            ex = next(((j, h) for j, h in py_headers(txt, lo, k) if h.startswith("except")), None)
+            return "      → " + what + (f"; in the handler at :{ex[0]} {ex[1]}" if ex else "")
+        if k < ln and re.search(r"[^,(\[{]\s*$", s):
+            break
+    return ""
+
+
 LOGRX = r"\b(?:this\.)?(?:logger|log|LOG|console|Logger)\.(error|warn|info|debug|log|verbose)\("
 
 
@@ -116,6 +188,8 @@ def fate(g, i, ln):
     lo, hi = v["line"], min(v["end"] or v["line"], len(txt))
     if not txt or not (lo <= ln <= hi):
         return ""
+    if v["file"].endswith(".py"):
+        return py_fate(txt, lo, ln)
     st = ln
     while st > lo and not re.search(r"[;{}]\s*$", txt[st - 2]) and ln - st < 4:
         st -= 1
