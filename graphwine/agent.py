@@ -66,9 +66,10 @@ def git_top(start):
 def _has_sources(d):
     from .ts import is_source
     from .py import is_source as is_py
+    from .golang import is_source as is_go
     for base, subdirs, files in os.walk(d):
         subdirs[:] = [s for s in subdirs if s not in SKIP and not s.startswith(".")]
-        if any(f.endswith(".java") or is_source(f) or is_py(f) for f in files):
+        if any(f.endswith(".java") or is_source(f) or is_py(f) or is_go(f) for f in files):
             return True
     return False
 
@@ -124,6 +125,17 @@ def _py_backend(base, files, libs=BACKEND_PY):
         for d in libs:
             if re.search(r"(^|[\s\"'\[,])" + re.escape(d) + r"(\[[^\]]*\])?\s*([\"'=<>~!;,^@\]]|$)", txt, re.M):
                 return f"{d} ({f})"
+    return None
+
+
+def _go_program(base):
+    """A Go module that builds a program: a `package main` outside tests and examples."""
+    for d, subdirs, files in os.walk(base):
+        subdirs[:] = [s for s in subdirs if s not in SKIP | {"examples", "example", "testdata", "tools", "hack"} and not s.startswith((".", "_"))
+                      and not os.path.exists(os.path.join(d, s, "go.mod"))]
+        for f in files:
+            if f.endswith(".go") and not f.endswith("_test.go") and re.search(r"^package main\b", _read(os.path.join(d, f)), re.M):
+                return "Go program (go.mod)"
     return None
 
 
@@ -232,6 +244,8 @@ def detect_services(top):
             hit = [d for d in BACKEND_JS if d in deps]
             if hit:
                 why = f"{hit[0]} (package.json)"
+        if not why and "go.mod" in files:
+            why = _go_program(base)
         if not why:
             why = _py_backend(base, files)
             tool = None if why else _py_backend(base, files, TOOLS_PY)

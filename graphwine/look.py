@@ -4,7 +4,7 @@ import os
 import re
 from collections import defaultdict
 
-CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py")
+CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go")
 CODE_GLOBS = ["*" + e for e in CODE_EXTS]  # git pathspecs for `gw changed`
 
 
@@ -122,6 +122,34 @@ def py_headers(txt, lo, ln):
                 cur = ind(s)
         elif re.match(r"\s*(async\s+)?(def|class)\b", s):
             break
+    return out
+
+
+def go_if(txt, lo, ln):
+    """The innermost if around line ln of Go code: its condition, 'else', or ''."""
+    for k in _opener(txt, lo, ln):
+        t = re.sub(r"\s*//.*$", "", txt[k - 1].strip())
+        m = re.match(r"(?:\}\s*else\s+)?if\s+(.*?)\s*\{$", t)
+        if m:
+            return m.group(1)[:120]
+        if re.match(r"\}\s*else\b", t):
+            return "else"
+    return ""
+
+
+def go_guards(txt, start, ln):
+    """`if .. {` checks before line ln that return, panic or skip: each one was passed on the way."""
+    out, k = [], start + 1
+    while k < ln:
+        m = re.match(r"(\s*)(?:\}\s*else\s+)?if\s+(.*?)\s*\{\s*$", txt[k - 1])
+        if m:
+            end = next((j for j in range(k + 1, ln) if re.match(re.escape(m.group(1)) + r"\}", txt[j - 1])), None)
+            if end:
+                ex = re.search(r"\b(return\b|panic\(|continue\b|break\b)", " ".join(txt[k:end - 1]))
+                if ex:
+                    out.append(f":{k} if {m.group(2)[:80]} " + {"return": "returns", "panic(": "panics"}.get(ex.group(1), ex.group(1)))
+                    k = end
+        k += 1
     return out
 
 

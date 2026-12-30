@@ -509,6 +509,8 @@ def enclosing_if(g, v, line):
     lo = v["line"]
     if v["file"].endswith(".py"):
         return look.py_if(txt, lo, line)
+    if v["file"].endswith(".go"):
+        return look.go_if(txt, lo, line)
     for k in look._opener(txt, lo, line):
         t = txt[k - 1].strip()
         m = re.match(r"^(?:\}\s*)?(?:else\s+)?if\s*\((.*)", t)
@@ -674,7 +676,7 @@ def cmd_src(args):
 
 def full_sig(v):
     """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
-    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py")) or not v.get("params") and "(" not in v["sig"]:
+    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go")) or not v.get("params") and "(" not in v["sig"]:
         return v["sig"]
     from .build import ts_param
     head = v["sig"].split("(", 1)[0]
@@ -717,7 +719,14 @@ def cmd_ls(args):
     key = (lambda v: -len(g.inn[v["id"]])) if args.sort == "fanin" else (lambda v: (v["file"], v["line"]))
     fns.sort(key=key)
     out = []
-    many = len({c["file"] for c in cs}) > 1
+    if kind == "file" and cs[0]["file"].endswith(".go"):  # Go: a type's methods may sit in other files of the package
+        here = {c["file"] for c in cs}
+        fns = [v for v in g.n.values() if v["file"] in here and (args.all or v["sub"] != "acc")]
+        fns.sort(key=key)
+        for c in g.c.values():
+            if c["id"] not in ids and any(v["owner"] == c["id"] for v in fns):
+                cs.append(c)
+    many = len({c["file"] for c in cs} | {v["file"] for v in fns if v["file"].endswith(".go")}) > 1
     at, body = {}, defaultdict(list)  # class -> where its functions go: under its own heading
     for c in sorted(cs, key=lambda c: c["line"]):
         an = " ".join("@" + a[0] for a in json.loads(c["annots"]) if not a[0].startswith("__"))
@@ -1670,6 +1679,8 @@ def cmd_apis(args):
         v = g.n[e["id"]]
         if v["file"].endswith((".java", ".kt")):
             ps = ", ".join(p[0] for p in v["params"] if not set(p[2] if len(p) > 2 else []) & {"RequestHeader"})
+        elif v["file"].endswith(".go"):
+            ps = ", ".join(f"{p[1]} {p[0]}" for p in v["params"] if not re.search(r"\b(ResponseWriter|http\.Request|\w*Ctx|Context)$", p[0]))
         elif v["file"].endswith(".py"):  # what the client sends: not injected dependencies, the session or the request object
             ps = ", ".join(p[1] + (f": {p[0]}" if p[0] else "") for p in v["params"]
                            if "Depends" not in p[2] and p[1] not in ("request", "response", "background_tasks") and not re.search(r"\b(Request|Response|BackgroundTasks|\w*Session)$", p[0]))
@@ -1677,7 +1688,7 @@ def cmd_apis(args):
             nest = [p for p in v["params"] if set(p[2] if len(p) > 2 else []) & {"Body", "Param", "Query", "UploadedFile", "UploadedFiles"}]
             ps = ", ".join(f"@{[d for d in p[2] if d in ('Body', 'Param', 'Query', 'UploadedFile', 'UploadedFiles')][0]} "
                            + (f"{p[1]}: " if p[2][0] == "Param" or p[0] in ("string", "number", "boolean", "") else "") + (p[0] or "any") for p in nest)
-        rows.append(f"{e['label']:<{w}}  {v['name']}({ps})" + (f" -> {v['ret'] or 'void'}" if v["ret"] or not v["file"].endswith(".py") else "") + f"  {e['id']}")
+        rows.append(f"{e['label']:<{w}}  {v['name']}({ps})" + (f" -> {v['ret'] or 'void'}" if v["ret"] or not v["file"].endswith((".py", ".go")) else "") + f"  {e['id']}")
     other = len(g.ent) - len([e for e in g.ent.values() if e["kind"] == "http"])
     shown, more = cap(rows, args, 300)
     tail = [more] if more else []
@@ -1823,8 +1834,30 @@ def py_trace(text):
     return "\n".join(out)
 
 
+def go_trace(text):
+    """A Go panic or goroutine dump, two lines per frame, rewritten one frame a line; repeated goroutines are kept."""
+    if not re.search(r"^\s+\S+\.go:\d+", text, re.M):
+        return text
+    out, fn = [], None
+    for ln in text.splitlines():
+        m = re.match(r"\s+(\S.*?\.go):(\d+)(?:\s\+0x[0-9a-f]+)?\s*$", ln)
+        if m and fn is not None:
+            out.append(f"    at {re.sub(r'[ ()]', '', fn)} ({m.group(1).replace(' ', '%20')}:{m.group(2)})")
+            fn = None
+        else:
+            if fn is not None:
+                out.append(fn)
+            fn = re.sub(r"\([^()]*\)$", "", re.sub(r"^created by (.*?)(?: in goroutine \d+)?$", r"\1", ln.strip()))
+            if not re.match(r"[\w./\-]+[.(]", fn) or " " in fn or fn != ln.strip() and ln.startswith("panic("):
+                out.append(ln)
+                fn = None if not ln.startswith("panic(") else "panic"
+                if fn:
+                    out.pop()
+    return "\n".join(out + ([fn] if fn else []))
+
+
 def cmd_stack(args):
-    """Map a pasted Java, Node or Python stack trace to graph functions and the entry points behind them."""
+    """Map a pasted Java, Node, Python or Go stack trace to graph functions and the entry points behind them."""
     g = load(args)
     if args.file and args.file != "-" and os.path.exists(args.file):
         text = open(args.file, encoding="utf-8", errors="replace").read()
@@ -1832,10 +1865,10 @@ def cmd_stack(args):
         text = args.file  # the trace itself, passed as one quoted argument
     else:
         text = sys.stdin.read()
-    text = py_trace(text)
+    text = go_trace(py_trace(text))
     # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
     fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
-    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py)):(\d+)(?::\d+)?\)?")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
     def node_file(p):
@@ -1924,7 +1957,7 @@ def cmd_stack(args):
                         done.append(f"{d['label']} :{e['line']}")
                 if done:
                     lines.append("        before it, already ran: " + "; ".join(done[:6]))
-                chk = (look.py_guards if v["file"].endswith(".py") else guards_before)(txt, v["line"], ln)
+                chk = (look.py_guards if v["file"].endswith(".py") else look.go_guards if v["file"].endswith(".go") else guards_before)(txt, v["line"], ln)
                 if chk:
                     lines.append("        checks it passed first: " + "; ".join(chk[:5]))
             frames.append((node, ln))

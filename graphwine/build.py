@@ -11,7 +11,8 @@ import time
 import sys
 from collections import Counter, defaultdict, deque
 
-from . import java, node, py, recur, spring, ts
+from . import golang, java, node, py, recur, spring, ts
+from .gograph import GoMixin
 from .java import base_type, type_args
 from .pygraph import PyMixin
 from .tsgraph import EMPTY_M, JS_COMMON, ARRAY_ELEM, ARRAY_SAME, TSMixin
@@ -157,7 +158,7 @@ def src_lines(path):
 
 
 FRONTEND = re.compile(rb'"(vue|react|react-dom|@angular/core|svelte|solid-js|preact)"\s*:')
-OTHER_ROOTS = ("pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py", "manage.py")
+OTHER_ROOTS = ("pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py", "manage.py", "go.mod")
 
 
 def _frontend(base):
@@ -182,9 +183,11 @@ def discover(dirs):
                 continue
             subdirs[:] = [s for s in subdirs if s not in SKIP_DIRS and not s.startswith(".")]
             migrations = re.search(r"[/\\](migrations|alembic)([/\\]versions)?$", base) is not None  # generated history, not the app
-            web = re.search(r"[/\\](resources|webapp)([/\\]|$)", base) is not None
+            web = re.search(r"[/\\](resources|webapp" + ("|static|assets|public" if backend else "") + r")([/\\]|$)", base[len(d):]) is not None
+            if "vendor" in subdirs and (os.path.exists(os.path.join(base, "vendor", "modules.txt")) or "go.mod" in files):
+                subdirs.remove("vendor")
             for f in files:
-                if f.endswith(".java") or (ts.is_source(f) and not web) or (py.is_source(f) and not migrations):
+                if f.endswith(".java") or golang.is_source(f) and not re.search(r"[/\\]testdata([/\\]|$)", base) or (ts.is_source(f) and not web) or (py.is_source(f) and not migrations):
                     p = os.path.join(base, f)
                     try:
                         st = os.stat(p)
@@ -228,6 +231,8 @@ def extract(path, data):
         return java.extract(path, data)
     if path.endswith(".py"):
         return py.extract(path, data)
+    if path.endswith(".go"):
+        return golang.extract(path, data)
     return ts.extract(path, data)
 
 
@@ -300,7 +305,7 @@ def expand_annots(annots, meta, depth=0):
     return out
 
 
-class Graph(TSMixin, PyMixin):
+class Graph(TSMixin, PyMixin, GoMixin):
     def __init__(self, files, root, roots=()):
         self.root = root
         self.types = {}          # fqn -> type dict (+ file ctx)
@@ -310,10 +315,11 @@ class Graph(TSMixin, PyMixin):
         self.srcfiles = {p: f for p, _, f in files}
         self.prep_ts(files, self._roots)
         self.prep_py(files, self._roots)
+        self.prep_go(files, self._roots)
         meta = self.meta_annotations(files)
         for path, lib, f in files:
             lang = f.get("lang")
-            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else "/src/test/" in path.replace("\\", "/")
+            is_test = ts.is_test_path(path) if lang == "ts" else py.is_test_path(os.path.relpath(path, root)) if lang == "py" else golang.is_test_path(path) or f["mocks"] if lang == "go" else "/src/test/" in path.replace("\\", "/")
             for t in f["types"]:
                 fqn = (f["package"] + "." if f["package"] else "") + t["name"]
                 t = dict(t, fqn=fqn, file=path, pkg=f["package"], imports=f["imports"],
@@ -329,9 +335,11 @@ class Graph(TSMixin, PyMixin):
         self.edges = {}           # (src,dst,kind) -> edge
         self.ext_supers = {}      # fqn -> external super names
         self.resolve_supers()
+        self.go_satisfy()
         self.make_nodes()
         self.ts_find_entries()
         self.py_find_entries()
+        self.go_find_entries()
         self.resolve_calls()
         self.add_dispatch()
         self.find_entries()
@@ -356,6 +364,8 @@ class Graph(TSMixin, PyMixin):
             return None
         if ctx is not None and ctx.get("lang") == "py":
             return self.py_type(name, ctx)
+        if ctx is not None and ctx.get("lang") == "go":
+            return self.go_type(name, ctx)
         raw = re.sub(r"<.*>", "", name).replace("[]", "").replace("...", "").strip()
         if not raw:
             return None
@@ -521,13 +531,15 @@ class Graph(TSMixin, PyMixin):
                     sig = (pre + " " if pre else "") + f"{shown}({params})" + (f": {ret}" if ret else "")
                 elif t.get("lang") == "py":
                     sig = ("async " if "async" in m["mods"] else "") + py.signature(shown, m["params"], m["ret"])
+                elif t.get("lang") == "go":
+                    sig = golang.signature(shown, m)
                 else:
                     params = ", ".join(f"{p[0]} {p[1]}" for p in m["params"])
                     sig = (f"{m['ret']} " if m["ret"] else "") + f"{shown}({params})"
                 self.nodes[key] = {
                     "key": key, "name": f"{cls}.{shown}" if m["name"] != "<init>" else f"{cls}.<init>",
                     "short": shown, "kind": kind, "sub": sub, "sig": sig, "ret": m["ret"],
-                    "params": m["params"], "file": t["file"], "line": m["line"], "end": m["end"], "owner": fqn,
+                    "params": m["params"], "file": m.get("gofile") or t["file"], "line": m["line"], "end": m["end"], "owner": fqn,
                     "pkg": t["pkg"], "doc": m["doc"], "label": label, "hash": m["hash"], "loc": m["loc"],
                     "throws": m["throws"], "lib": t["lib"], "m": m, "t": t, "facts": [],
                     "tags": [a[0] for a in m["annots"] if a[0] != "TestHelper"],
@@ -604,6 +616,8 @@ class Graph(TSMixin, PyMixin):
             return None, None
         if ctx is not None and ctx.get("lang") == "py":
             return self.py_typeof(r, ctx, m)
+        if ctx is not None and ctx.get("lang") == "go":
+            return ("known", None) if self.go_eval(r, m, m["gofile"]) else (None, None)
         k = r[0]
         if k == "this":
             return ctx["fqn"], None
@@ -871,6 +885,7 @@ class Graph(TSMixin, PyMixin):
         if self.has_ts:
             self.ts_wrappers()
         self.py_extra_edges()
+        self.go_extra_edges()
 
     def by_args(self, hits, args, t, m):
         """Pick overloads whose parameter types fit the argument types we can tell."""
@@ -908,6 +923,8 @@ class Graph(TSMixin, PyMixin):
         is_test = self.nodes[key]["kind"] == "test"
         if t.get("lang") == "py":
             return self.py_resolve(key, t, m, name, r, argc, line, cond, a0, list(args), raw, opts or {})
+        if t.get("lang") == "go":
+            return self.go_resolve(key, t, m, name, r, line, cond, list(args), opts)
         tsx = t.get("lang") == "ts"
         self._opts = opts or {}
         if tsx and not is_test and name != "<init>" and self.ts_ext(key, t, m, name, r, argc, line, cond, a0, args, raw, opts or {}):
@@ -1124,7 +1141,7 @@ class Graph(TSMixin, PyMixin):
                 m, t = n["m"], n["t"]
                 if m is None or t["test"] or n["kind"] != "fn":
                     continue
-                e = (self.py_entries if t.get("lang") == "py" else self.ts_entries).get(k) if t.get("lang") else spring.entry_for(t, m, t["annots"])
+                e = {"py": self.py_entries, "go": self.go_entries}.get(t.get("lang"), self.ts_entries).get(k) if t.get("lang") else spring.entry_for(t, m, t["annots"])
                 if e and e[0] == "http":
                     self._routes.append((k, e[1]))
         for k, lab in self._routes:
@@ -1159,9 +1176,10 @@ class Graph(TSMixin, PyMixin):
         return True
 
     def add_dispatch(self):
+        self.go_dispatch()
         for key, n in list(self.nodes.items()):
             m, t = n["m"], n["t"]
-            if m is None or n["kind"] not in ("fn", "entry") or m["name"] == "<init>" or "static" in m["mods"]:
+            if m is None or t.get("lang") == "go" or n["kind"] not in ("fn", "entry") or m["name"] == "<init>" or "static" in m["mods"]:
                 continue
             for s in self.all_subs(t["fqn"]):
                 for sm, sk in self.methods.get(s, []):
@@ -1193,8 +1211,8 @@ class Graph(TSMixin, PyMixin):
                     n["label"] = e[1]
                     self.entry[key] = e
                 continue
-            if t.get("lang") == "py":
-                e = self.py_entries.get(key)
+            if t.get("lang") in ("py", "go"):
+                e = (self.py_entries if t["lang"] == "py" else self.go_entries).get(key)
                 if e:
                     n["kind"], n["label"] = "entry", e[1]
                     self.entry[key] = e
@@ -1237,6 +1255,9 @@ class Graph(TSMixin, PyMixin):
         for path, f in self.srcfiles.items():
             if f.get("lang") == "py":
                 for a, b, nm in self.py_file_imports(path, f):
+                    out[(a, b)].add(nm)
+            elif f.get("lang") == "go":
+                for a, b, nm in self.go_file_imports(path, f):
                     out[(a, b)].add(nm)
             elif f.get("lang") == "ts":
                 for _, name, spec in f["rawimports"]:

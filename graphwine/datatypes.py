@@ -179,7 +179,7 @@ def type_card(g, c, args, filetext, cmd_name="type"):
                 lines.append(f"   from {x['name']} ({g.path(x['file'], short=True)}):")
             cur = x["id"]
             where = f":{ln}" if ln else ""
-            lines.append(f"    {where} " + (f"{n}: {t}" if x["file"].endswith(".py") and t else f"{t} {n}".strip()) + (f" [{col}]" if col else "") + (f"  r{r} w{w}" if r or w else ""))
+            lines.append(f"    {where} " + (f"{n}: {t}" if x["file"].endswith(".py") and t else f"{n} {t}" if x["file"].endswith(".go") else f"{t} {n}".strip()) + (f" [{col}]" if col else "") + (f"  r{r} w{w}" if r or w else ""))
             data["fields"].append({"name": n, "type": t, "line": ln, "file": x["file"], "column": col, "reads": r, "writes": w, "declared_in": x["name"]})
     else:
         lines.append("  no fields")
@@ -228,7 +228,7 @@ def field_card(g, c, fname, args, filetext):
     for mode, word in (("w", "writes"), ("r", "reads")):
         us = sorted({(fn, line) for fn, m, line in acc if m == mode}, key=lambda u: (g.n[u[0]]["kind"] == "test", g.n[u[0]]["file"], u[1]))
         if not us:
-            why = "" if mode == "r" else " (an attribute of an object whose type gw can't tell is not counted)" if x["file"].endswith(".py") else \
+            why = "" if mode == "r" else " (an attribute of an object whose type gw can't tell is not counted)" if x["file"].endswith((".py", ".go")) else \
                 " (gw sees getters, setters, record accessors and builders; direct field access is not tracked)"
             lines.append(f"{word}: none found{why}")
             continue

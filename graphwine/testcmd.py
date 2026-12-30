@@ -165,11 +165,39 @@ def py_cmds(tests, stop):
     return out
 
 
+def go_cmds(tests, stop):
+    """tests: [(abs file, type or '', function)] -> [command], one per package, with the build tags its files ask for."""
+    groups = {}
+    for f, cls, fn in tests:
+        groups.setdefault(os.path.dirname(f), []).append((f, cls, fn))
+    out = {}
+    for d, ts in sorted(groups.items()):
+        mod = _up(d, stop, ("go.mod",))[0] or d
+        tags = set()
+        for f in {f for f, _, _ in ts}:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    m = re.search(r"^//go:build\s+(\w+)\s*$", fh.read(2000), re.M)
+            except OSError:
+                m = None
+            if m and m.group(1) not in ("linux", "darwin", "windows", "unix", "cgo"):
+                tags.add(m.group(1))
+        names = sorted({fn for _, cls, fn in ts}) if all(not cls for _, cls, _ in ts) else []  # suite methods run through their suite's test
+        rel = os.path.relpath(d, mod).replace(os.sep, "/")
+        out.setdefault((mod, ",".join(sorted(tags))), []).append(("./" + rel if rel != "." else ".", names))
+    cmds = []
+    for (mod, tags), ps in out.items():
+        names = sorted({n for _, ns in ps for n in ns}) if all(ns for _, ns in ps) else []
+        run = " -run " + shlex.quote("^(" + "|".join(names) + ")$") if 0 < len(names) <= 12 else ""
+        cmds.append(_cd(mod, "go test" + (f" -tags {tags}" if tags else "") + run + " " + " ".join(shlex.quote(p) for p, _ in ps)))
+    return cmds
+
+
 def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts, py = [], [], []
+    java, ts, py, go = [], [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -178,9 +206,12 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".go"):
+            c = g.c.get(v["owner"])
+            go.append((f, "" if not c or c["kind"] in ("module", "test") and c["line"] == 1 else c["name"], v["short"]))
         elif f.endswith(".py"):
             c = g.c.get(v["owner"])
             py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop)
