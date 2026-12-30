@@ -24,6 +24,13 @@ HTTP = {"get": "GET", "post": "POST", "put": "PUT", "delete": "DELETE", "patch":
 SELFISH = {"new", "default", "from", "try_from", "from_str", "parse", "try_new", "with_capacity", "builder", "from_env", "open", "connect"}
 
 
+def derived_builder(r):
+    """Order::builder().id(1).build(): a derived builder's setters are not in the source, and it ends in an Order."""
+    while r and r[0] == "call":
+        r = r[1]
+    return bool(r) and r[0] == "pcall" and r[1][-1] == "builder"
+
+
 class RsMixin:
     def prep_rs(self, files):
         self.rsfiles = {p: f for p, _, f in files if f.get("rs")}
@@ -431,7 +438,7 @@ class RsMixin:
                 if ex:
                     got = self.rs_ret(ex[0], (tt, c))
                     return (tt, c) if not got[0] or re.fullmatch(r"[A-Z]", got[0]) or got[0].startswith("Self.") else got
-                return (tt, c) if n in SAME else (None, None)
+                return (tt, c) if n in SAME or derived_builder(r) else (None, None)
             b = base_type(tt)
             if type_args(tt) and (b in LISTS or b.endswith("Map")):
                 if n in ("values", "into_values", "values_mut"):
@@ -521,7 +528,8 @@ class RsMixin:
                 return True
         if opts.get("macro") and not raw:
             return False
-        if raw and re.match(r"(query|sql_query|execute|prepare|fetch)", name) and re.match(r"\s*(select|insert|update|delete|with|replace)\b", raw, re.I):
+        builder = name in ("new", "with_arguments") and r[0] == "path" and re.sub(r"<.*", "", str(r[1][-1])) == "QueryBuilder"
+        if raw and (builder or re.match(r"(query|sql_query|execute|prepare|fetch)", name)) and re.match(r"\s*(select|insert|update|delete|with|replace)\b", raw, re.I):
             if test:
                 return True
             tb, v = node.sql_op(raw)
@@ -548,6 +556,10 @@ class RsMixin:
         fq = self.rs_class(tt, c or t, m if c is t else None)
         if fq:
             hits = self.lookup(fq, name, argc)
+            if not hits and r[0] == "var" and r[1] in m["locals"]:  # let record = Record::from(record.bytes()): the parameter, before the let
+                p = next((p[0] for p in m["params"] if p[1] == r[1] and p[0]), None)
+                q = self.rs_class(p, t, m) if p else None
+                hits = self.lookup(q, name, argc) if q else hits
             if hits:
                 return self.link(key, hits[:1], line, "exact", cond)
         ex = self.rs_extension(name, argc, t, m)

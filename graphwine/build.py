@@ -558,6 +558,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin, RsMixin, RbMi
                 else:
                     ext.append(base_type(s))
             self.sup[fqn] = res
+            if t.get("rb"):  # ActiveRecord::Base and Sidekiq::Job are known by their whole name
+                ext = ext + [x for x in t["extends"] + t["implements"] if "." in x and base_type(x) in ext]
             self.ext_supers[fqn] = ext
             for r in res:
                 self.subs[r].add(fqn)

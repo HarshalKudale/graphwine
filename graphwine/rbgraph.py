@@ -16,9 +16,9 @@ QUERY = {"all", "where", "order", "includes", "joins", "left_joins", "left_outer
          "reorder", "unscope", "rewhere", "none", "select", "readonly", "extending", "from", "lock", "in_batches", "find_each", "find_in_batches", "unscoped", "with", "page", "per", "paginate",
          "recent", "each", "each_with_index", "load", "records", "in_order_of", "excluding", "without", "joining", "find_by_sql", "reselect", "annotate", "optimizer_hints", "uniq!", "where!"}
 ONE = {"find", "find_by", "find_by!", "first", "first!", "last", "last!", "take", "take!", "sole", "find_sole_by", "create", "create!", "new", "build", "find_or_create_by", "find_or_create_by!",
-       "find_or_initialize_by", "create_or_find_by", "create_or_find_by!", "sample", "detect", "min_by", "max_by", "second", "third", "pop", "shift", "create_with", "instance", "find_signed", "find_signed!",
+       "find_or_initialize_by", "first_or_initialize", "first_or_create", "first_or_create!", "create_or_find_by", "create_or_find_by!", "sample", "detect", "min_by", "max_by", "second", "third", "pop", "shift", "create_with", "instance", "find_signed", "find_signed!",
        "allocate", "friendly", "upsert"}
-WRITE = {"create", "create!", "save", "save!", "update", "update!", "destroy", "destroy!", "destroy_all", "find_or_create_by", "find_or_create_by!", "create_or_find_by", "create_or_find_by!", "touch",
+WRITE = {"create", "create!", "save", "save!", "update", "update!", "destroy", "destroy!", "destroy_all", "find_or_create_by", "find_or_create_by!", "create_or_find_by", "create_or_find_by!", "first_or_create", "first_or_create!", "touch",
          "update_attribute", "toggle!", "increment!", "destroy_by"}
 ENDS = WRITE | {"find", "find_by", "find_by!", "first", "last", "take", "exists?", "count", "sum", "pluck", "pick", "ids", "average", "minimum", "maximum", "delete", "delete_all", "update_all", "insert",
                 "insert_all", "insert_all!", "upsert", "upsert_all", "update_columns", "update_column", "find_each", "find_in_batches", "in_batches", "find_by_sql", "any?", "none?", "to_a", "sole", "each",
@@ -277,6 +277,8 @@ class RbMixin:
                 return self.rb_ty(["ivar", "@" + n], tc, {"locals": {}, "mods": [], "params": []}, d + 1)
         if n == "class":
             return "c", fq, sure
+        if n == "connection" and k in "ci" and self.rb_model(fq):  # Comment.connection.exec_query(sql)
+            return "x", "ActiveRecord.Base", True
         if k == "c":
             return ("i", fq, sure) if n in ONE else ("l", fq, sure) if n in QUERY else x if n in ("set", "with", "with_options") else None
         if k == "l":

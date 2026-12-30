@@ -91,10 +91,30 @@ def body_of(b):
     return b.child_by_field_name("body") if b is not None else None
 
 
+SQL_CALLS = {"execute", "exec_query", "exec_update", "exec_insert", "exec_delete", "select_all", "select_value", "select_values", "select_one", "select_rows", "update", "insert", "delete", "query"}
+
+
+def heredoc(n):
+    """The text of <<~SQL ... SQL, which the grammar keeps after the statement that opens it."""
+    b = n
+    while b.type == "call" and b.child_by_field_name("receiver") is not None:
+        b = b.child_by_field_name("receiver")
+    if b.type != "heredoc_beginning":
+        return None
+    top = b
+    while top.parent is not None:
+        for c in top.parent.named_children:
+            if c.type == "heredoc_body" and c.start_byte >= b.end_byte:
+                return "".join(_t(x) if x.type == "heredoc_content" else "?" for x in c.named_children if x.type != "heredoc_end")
+        top = top.parent
+    return None
+
+
 class _Body:
     def __init__(self, ext, params=()):
         self.x, self.locals, self.calls, self.facc, self.ivars, self.throws = ext, {}, [], [], {}, []
         self.params = set(params)
+        self.strs = {}  # local -> the text it holds, for SQL kept in a variable
 
     def rx(self, n, d=0):
         if n is None or d > MAX_CHAIN:
@@ -214,6 +234,9 @@ class _Body:
                 l, r = n.child_by_field_name("left"), n.child_by_field_name("right")
                 if l.type == "identifier":
                     self.bind(_t(l), self.rx(r))
+                    x = heredoc(r) if r is not None and r.type == "heredoc_beginning" or r is not None and r.type == "call" and _t(r).startswith("<<") else sym(r)
+                    if x and re.match(r"\s*(select|insert|update|delete|with)\b", x, re.I):
+                        self.strs[_t(l)] = x
                 elif l.type == "instance_variable":
                     s = self.rx(r)
                     if s != ["other"]:
@@ -269,6 +292,8 @@ class _Body:
         pos, kw, blk = args_of(n)
         rs = self.rx(r) if r is not None else ["none"]
         s = sym(pos[0]) if pos else None
+        if s is None and pos and nm in SQL_CALLS:
+            s = self.strs.get(_t(pos[0])) if pos[0].type == "identifier" else heredoc(pos[0])
         o = {}
         if len(pos) > 1 and sym(pos[1]) is not None:
             o["a1"] = sym(pos[1])

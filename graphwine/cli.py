@@ -820,10 +820,50 @@ def pruned_lines(g, side="src"):
     return (["paths ruled out by arguments:"] + out) if out else []
 
 
+TREE_LINES = 60
+
+
 def tree(g, i, side, depth, args):
-    lines, seen = [], set()
-    count = [0]
-    lim = None if args.all else 60
+    """The calls below (or above) a function, one per line. A tree too long to print is cut by depth, not in the
+    middle: what the function does itself matters more than the inside of its first helper."""
+    lim = None if args.all else TREE_LINES
+    lines, more = _tree(g, i, side, depth, args)
+    if lim is None or len(lines) <= lim:
+        return lines
+    d = 1
+    best, more = _tree(g, i, side, 1, args)
+    while d + 1 < depth:
+        ls, m = _tree(g, i, side, d + 1, args)
+        if len(ls) > lim:
+            break
+        d, best, more = d + 1, ls, m
+    if len(best) > lim:
+        return best[:lim] + [f"  … {len(best) - lim} more lines (--all)"]
+    if more:
+        best.append(f"  … cut at depth {d}; + marks {more} functions that call more (gw {'callers' if side == 'src' else 'trace'} one of them, or --all)")
+    return best
+
+
+def _tree(g, i, side, depth, args):
+    lines, seen, files = [], set(), set()
+    more = [0]
+
+    def at(rel, ln):
+        """The path in full the first time a file comes up, its name after that."""
+        if not rel:
+            return ""
+        p = g.path(rel, ln, short=rel in files)
+        files.add(rel)
+        return p
+
+    def where(y, e):
+        if e["kind"] == "dispatch":
+            return at(g.n[y]["file"], g.n[y]["line"])
+        if side == "src":
+            ls = e.get("lines") or ([e["line"]] if e.get("line") else [])
+            return at(g.n[y]["file"], ls[0] if ls else g.n[y]["line"]) + "".join(f", :{x}" for x in ls[1:])
+        d = at(g.n[y]["file"], g.n[y]["line"])
+        return L(e) + (f" → {d}" if d else "")
 
     def rec(x, d, prefix, gate=frozenset()):
         es = sorted(g.inn[x] if side == "src" else g.out[x], key=lambda e: e["line"])
@@ -836,24 +876,26 @@ def tree(g, i, side, depth, args):
                     flat += sorted(g.inn[e["src"]], key=lambda x: x["line"])
                 else:
                     flat.append(e)
-            es = flat
+            tests = [e for e in flat if g.n[e["src"]]["kind"] == "test"]
+            flat = [e for e in flat if g.n[e["src"]]["kind"] != "test"]
+            flat.sort(key=lambda e: (g.n[e["src"]]["file"] or "", e["line"]))
+            es = flat + (tests if args.all or len(tests) <= 3 else [])
+            hidden = [] if args.all or len(tests) <= 3 else tests
+        else:
+            hidden = []
         for e in es:
             y = e[side]
-            if lim and count[0] >= lim:
-                return
-            count[0] += 1
             blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
             if blocked:  # this caller passes the flag the call below needs as false or empty
                 lines.append(f"{prefix}{g.n[y]['name']} {y} {L(e)} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
                 continue
             marks = ("?" if e["conf"] != "exact" else "") + (" (if)" if e["cond"] else "")
             kind = " (impl)" if e["kind"] == "dispatch" else ""
-            line = L(e) if e["kind"] != "dispatch" else ""
             if y == x:
                 lines.append(f"{prefix}↻ calls itself {L(e)}" + (f" ({rec_info(g, x)['kind']})" if rec_info(g, x) else ""))
                 continue
             if y in seen:
-                lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}")
+                lines.append(f"{prefix}{g.n[y]['name']} {y} ↺{marks}" + (f" {where(y, e)}" if side == "src" else ""))
                 continue
             seen.add(y)
             # interface method with one implementation: print both on one line, keep walking from the impl
@@ -861,17 +903,55 @@ def tree(g, i, side, depth, args):
             if len(impls) == 1 and impls[0]["dst"] not in seen:
                 z = impls[0]["dst"]
                 seen.add(z)
-                lines.append(f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {line}".rstrip())
+                text = f"{prefix}{g.n[y]['name']} ⇒ {g.nm(z)}{marks} {where(z, e)}".rstrip()
                 y = z
             else:
-                lines.append(f"{prefix}{g.nm(y)}{kind}{marks} {line}".rstrip())
+                text = f"{prefix}{g.nm(y)}{kind}{marks} {where(y, e)}".rstrip()
             if d + 1 < depth:
+                lines.append(text)
                 rec(y, d + 1, prefix + "  ", e.get("req", frozenset()) if side == "src" else e.get("off", frozenset()))
+            else:
+                deeper = any(z[side] not in seen for z in (g.inn[y] if side == "src" else g.out[y]))
+                more[0] += deeper
+                lines.append(text + (" +" if deeper and side == "dst" else ""))
+        if hidden:
+            nf = len({g.n[e["src"]]["file"] for e in hidden})
+            lines.append(f"{prefix}{len(hidden)} tests in {nf} file{'s' if nf != 1 else ''} (gw tests {g.n[x]['name']}, or --all)")
     seen.add(i)
     rec(i, 0, "  ")
-    if lim and count[0] >= lim:
-        lines.append(f"  … cut at {lim} lines (--all, or -d smaller)")
-    return lines
+    return lines, more[0]
+
+
+CODE_LINES = 260
+
+
+def path_code(g, i, side, depth, args):
+    """--code: the source of the functions in the tree, nearest first, so they need no separate reads. Long ones are
+    cut, and what a request does before its action (filters, middleware) and tests are left out."""
+    out, left, names = [], CODE_LINES, []
+    todo = sorted(((d, n) for n, (d, k) in enumerate((v[0], k) for k, v in walk(g, i, side, depth).items())))
+    ids = list(walk(g, i, side, depth))
+    ln0 = g.n[i]["line"]
+    skip = {e["dst"] for e in g.out[i] if side == "dst" and e["line"] == ln0 and g.n[e["dst"]]["file"] != g.n[i]["file"]}
+    for d, n in todo:
+        v = g.n[ids[n]]
+        if not v["file"] or v["kind"] == "test" or v["sub"] == "abstract" or ids[n] in skip:
+            continue
+        t = _filetext(g, v["file"])[v["line"] - 1:v["end"]]
+        if len(t) <= (3 if d > 1 else 1) and d:  # the tree says all there is to a one-line helper
+            continue
+        if left <= 0:
+            names.append(v["name"])
+            continue
+        cap = max(30, min(80, left))
+        out.append(f"// {v['name']}  {g.path(v['file'], v['line'], v['end'])}")
+        out += [f"{v['line'] + k} {x.rstrip()}" for k, x in enumerate(t[:cap])]
+        if len(t) > cap:
+            out.append(f"… {len(t) - cap} more lines")
+        left -= min(len(t), cap) + 1
+    if names:
+        out.append(f"// not shown: {', '.join(names[:12])}" + (f", +{len(names) - 12}" if len(names) > 12 else "") + " (gw src NAME ...)")
+    return [""] + out if out else []
 
 
 def unresolved_calls(g, i):
@@ -1042,6 +1122,9 @@ def cmd_callers(args):
     lines += rl
     if rr:
         docs[0]["remote_callers"] = rr
+    if args.code:
+        for i in ids[:3]:
+            lines += path_code(g, i, "src", args.d, args)
     emit(args, docs[0] if len(docs) == 1 else docs, "\n".join(lines))
 
 
@@ -1154,6 +1237,8 @@ def cmd_trace(args):
     remote = []
     if not getattr(args, "local", False):
         lines += remote_trace(g, args, [k for k in reach if g.n[k]["kind"] == "ext" and g.n[k]["sub"] == "http"], remote, {(args._root, i)})
+    if args.code:
+        lines += path_code(g, i, "dst", args.d, args)
     emit(args, {"id": i, "reach": [{"id": k, "depth": d} for k, (d, _) in walk(g, i, "dst", args.d).items()],
                 "remote": remote}, "\n".join(lines))
 
@@ -2151,13 +2236,14 @@ def main(argv=None):
         lambda p: p.add_argument("--callers", action="store_true"), lambda p: p.add_argument("--calls", action="store_true"),
         lambda p: p.add_argument("--public", action="store_true"), lambda p: p.add_argument("--fields", action="store_true"),
         lambda p: p.add_argument("--sort", choices=["line", "fanin"], default="line"))
-    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type; for a class, who uses it", ref, depth(1), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
+    add("callers", cmd_callers, "who calls this, plus same-name calls the graph could not type; for a class, who uses it", ref, depth(1), norg, lambda p: (p.add_argument("--local", action="store_true", help="leave out other services"), p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree")))
     add("importers", cmd_importers, "files that import a file, module or class", lambda p: p.add_argument("target"))
     add("sites", cmd_sites, "every place to edit when a function changes: declarations, overrides, call sites with their code, tests",
         lambda p: p.add_argument("ref", nargs="+"), norg, lambda p: p.add_argument("--local", action="store_true", help="leave out other services"))
     add("callees", cmd_callees, "what this calls", ref, depth(1))
     add("trace", cmd_trace, "call tree down from an entry point or function, on into other services it calls over HTTP", ref, depth(8),
-        lambda p: p.add_argument("--local", action="store_true", help="stay in this service"))
+        lambda p: p.add_argument("--local", action="store_true", help="stay in this service"),
+        lambda p: p.add_argument("--code", action="store_true", help="also print the source of the functions in the tree"))
     add("path", cmd_path, "shortest call path between two functions", lambda p: p.add_argument("a"), lambda p: p.add_argument("b"))
     add("touches", cmd_touches, "entry points that reach a table, mapper, cache or remote service (db|redis|http|queue or a name)",
         lambda p: p.add_argument("q", nargs="+"), lambda p: p.add_argument("--writes", action="store_true"),
