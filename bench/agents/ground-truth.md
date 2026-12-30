@@ -42,3 +42,22 @@ The agents found true things this key had missed. Checked in the source:
 - **K2** `playlistStore.update` calls the same method as `this.byId` (stores/playlistStore.ts:166).
 - **A2** a first run also writes the key file and the host id (meta.db) if they are missing.
 - **R1** a one-off migration also enqueues it: db/post_migrate/20190519130537_remove_boosts_widening_audience.rb:19 (`push_bulk`). All three tools found it.
+
+## Round 4
+
+Written before any round 4 agent ran. Extra true facts do not count against an answer.
+
+**H1** (hc/) 1. front/views.py:652 update_timeout, "down", POST /checks/{code}/timeout/, only if the check was up and the new schedule makes it overdue 2. front/views.py:840 pause, "paused", POST /checks/{code}/pause/ 3. front/views.py:865 resume, "new", POST /checks/{code}/resume/
+4. api/views.py:580 pause, "paused", POST /api/v1|v2|v3/checks/{code}/pause 5. api/views.py:605 resume, "new", POST /api/v1|v2|v3/checks/{code}/resume 6. api/models.py:538 Check.ping, "up" or "down", when the status changes, from the /ping/{code} and /ping/{ping_key}/{slug} routes (api/views.py:256; ping_by_slug goes through ping)
+7. and from the smtpd command (api/management/commands/smtpd.py:91). sendalerts makes a Flip directly and is wrong here.
+
+**P1** 1. Server.Campaigns (controllers/api/campaign.go:17) -> models.PostCampaign (models/campaign.go:420) 2. validates, looks up groups, template, page, SMTP; an error returns 400 3. saves the campaign (campaigns) 4. AddEvent "Campaign Created": events row, and webhooks sent to the active ones
+5. one results row and one mail_logs row per unique recipient, in one transaction 6. launch date empty or past -> status In progress and `go worker.LaunchCampaign` (worker/worker.go:101): locks the mail logs, queues those due to the mailer, unlocks later ones 7. otherwise Queued, and the worker's loop (worker.go:52, every minute) picks up the mail logs when due.
+
+**N1** (app/) 1. the contact is soft deleted 2. its unrevoked share links get revoked_at 3. DeactivateReminders: its active reminders become inactive, and CancelReminderOccurrences cancels their occurrences 4. its relationships (either side), group memberships and reminders are soft deleted with it (deleteWith)
+5. so are life events outside a group whose only participant is this contact, each lowering its structure version's record_count 6. the vault's contact_count and the contact's structure version's record_count go down by one, if above 0 7. records that name the contact are sent to search again (resendTheRecordsNamingIt)
+8. LogUserAction is queued for the deletion (and one for the reminders if any were deactivated). 1 to 6 are in one transaction; an already deleted contact throws.
+
+**B1** (src/Core/AdminConsole/OrganizationFeatures/) each runs only if the automatic user confirmation policy is on for the organization 1. OrganizationUsers/ConfirmOrganizationUserCommand.cs:208 CheckPoliciesAsync <- SaveChangesToDatabaseAsync <- ConfirmUserAsync, ConfirmUsersAsync 2. OrganizationUsers/AcceptOrgUserCommand.cs:163 AcceptOrgUserAsync
+3. OrganizationUsers/RestoreUser/v1/RestoreOrganizationUserCommand.cs:557 CheckPoliciesBeforeRestoreAsync <- RestoreUserAsync, RestoreUsersAsync 4. InviteLinks/ConfirmOrganizationInviteLinkCommand.cs:137 RemoveEmergencyAccessIfRequiredAsync <- ConfirmAsync 5. InviteLinks/AcceptOrganizationInviteLinkCommand.cs:115 AcceptExistingOrgUserAsync <- AcceptAsync
+6. InviteLinks/AcceptOrganizationInviteLinkCommand.cs:144 CreateNewMembershipAsync <- AcceptAsync. The policy event handler calls DeleteAllByUserIdsAsync and is wrong here.

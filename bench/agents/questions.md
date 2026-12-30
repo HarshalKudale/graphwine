@@ -19,3 +19,12 @@ Written and committed, with their answers, before any round 3 agent ran. graphwi
 - **M1** (memos, Go) Which API operations (RPC name and HTTP route) can end up sending the `memos.memo.updated` webhook, through which functions, and under what conditions?
 - **V1** (elk, Vue/TypeScript) List every place that can open the publish dialog through `openPublishDialog`, directly or through a helper function, with file:line, the enclosing function or component, and what the user does to trigger it.
 - **R1** (mastodon, Ruby) List every non-test place that enqueues `RemovalWorker`, with file:line, and the HTTP route or scheduled job that leads to it.
+
+## Round 4: four more unused projects, after the changes to `gw callers`
+
+Written and committed, with their answers, before any round 4 agent ran. graphwine frozen at be7376f. Each question runs twice per tool.
+
+- **H1** (healthchecks, Python) List every non-test place that calls `Check.create_flip`, with file:line, the new status it records, and the HTTP route or management command that leads to it.
+- **P1** (gophish, Go) What does `POST /api/campaigns/` do, from the handler to storage and sending? Name each function, each table written, what is triggered, and what depends on the launch date.
+- **N1** (monica, PHP) When a user deletes one contact, what does the `DestroyContact` action change or queue? Name each table or counter it changes, with its condition, and each job.
+- **B1** (bitwarden server, C#) List every non-test call of `DeleteAllByUserIdAsync` on the delete-emergency-access command, with file:line, the enclosing method, the public method of that class that leads to it, and the condition under which it runs.
