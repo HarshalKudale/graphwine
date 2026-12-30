@@ -74,7 +74,7 @@ The git hooks only move that work earlier: after a pull, merge, rebase or branch
     gw type CLASS             a class's fields (line, column), table, mappers, look-alike DTOs, APIs that take or return it
     gw field CLASS.f          every read and write of a field through getters, setters, records and builders, with code
     gw sites FN               every place to edit when FN changes: interface, implementations, call sites with code, tests
-    gw config [key]           Spring config keys the code reads: value per profile file, reading functions, endpoints
+    gw config [key]           settings the code reads (env vars, Spring, Django, Laravel, .NET): what sets them, readers, endpoints; secrets stay hidden
     gw node FN                signature, does, takes, returns, throws, callers, calls, entry points
     gw src FN [FN ...]        just those functions' source (an interface method brings its implementations)
     gw ls CLASS|FILE          methods of a class or file (--public --fields --callers)
@@ -130,6 +130,6 @@ See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and 
 On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
 
-Known gaps: `gw config` reads Spring config only, so not Django settings or environment variables; Python has no type checker behind it, so a call on an object whose type graphwine can't tell from annotations, constructors or imports is left out (or marked `?` when only one method has that name), and migrations are skipped; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
+Known gaps: `gw config` sees a setting only when its name is written out where it is read, and does not hide secrets in Spring config files; Python has no type checker behind it, so a call on an object whose type graphwine can't tell from annotations, constructors or imports is left out (or marked `?` when only one method has that name), and migrations are skipped; direct field access and Spring EL bean references (`@el.check`) are not tracked; recursion bounds and costs are read from the code's shape, so they are estimates; writes made by reflection are flagged, not resolved;
 the unresolved-calls list under `gw callers` is noisy for common method names such as get (static calls on library classes, such as FileUtil.del, are left out); RedisTemplate setup calls are counted as Redis operations.
 In a shared module, only the code the service reaches is kept, so a method no entry point reaches is not in that service's graph.

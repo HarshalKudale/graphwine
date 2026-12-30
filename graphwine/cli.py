@@ -2171,7 +2171,7 @@ def main(argv=None):
         lambda p: p.add_argument("ref", help="Class, or Class.field (same as gw field)"))
     add("field", cmd_type, "every read and write of one field (getters, setters, records, builders), with code and entry points",
         lambda p: p.add_argument("ref", help="Class.field"))
-    add("config", cmd_config, "Spring config keys the code reads: value per config file and profile, reading functions, entry points",
+    add("config", cmd_config, "settings the code reads (env vars, Spring, Django, Laravel, .NET): what sets them, reading functions, entry points",
         lambda p: p.add_argument("q", nargs="*", help="part of a key, field, class or function"))
     add("entries", cmd_entries, "entry points: HTTP, queues, schedules, events, tools, main",
         lambda p: p.add_argument("--kind"))
