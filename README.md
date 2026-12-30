@@ -139,7 +139,7 @@ See `bench/go/README.md` for Go, `bench/kotlin-csharp/README.md` for Kotlin and 
 
 See `bench/speed.md` for speed and size on ten projects, one per language, and `bench/speed.py` to run it on your own.
 
-See `bench/agents/README.md` for agents on Go, C#, Ruby, PHP, Rust and Vue. Every tool answered every question. On four new questions, two runs each, graphwine was level with Graphify (8% fewer tokens in total, cheaper in 4 of 8 runs) and used 12% fewer than grep. These questions need more reading of code than the Java and TypeScript ones, where the lead was large.
+See `bench/agents/README.md` for agents on Go, C#, Ruby, PHP, Rust and Vue. Every tool answered every question. On eight questions committed before any run, two runs each, graphwine was level with Graphify (4% fewer tokens in total, cheaper in 7 of 16 runs) and used 11% fewer than grep (cheaper in 13 of 16). These questions need more reading of code than the Java and TypeScript ones, where the lead was large.
 On bitwarden/server (C#, 5,800 files, not used while writing the support) graphwine has 80,489 call edges and Graphify 51,840, of which graphwine has 98.7%; indexing took 15 s against 84 s.
 On monicahq/monica (PHP, Laravel, 4,300 files) it is 40,356 against 19,790, all but 3 of Graphify's among them, in 6 s against 63 s.
 

@@ -61,3 +61,8 @@ Written before any round 4 agent ran. Extra true facts do not count against an a
 **B1** (src/Core/AdminConsole/OrganizationFeatures/) each runs only if the automatic user confirmation policy is on for the organization 1. OrganizationUsers/ConfirmOrganizationUserCommand.cs:208 CheckPoliciesAsync <- SaveChangesToDatabaseAsync <- ConfirmUserAsync, ConfirmUsersAsync 2. OrganizationUsers/AcceptOrgUserCommand.cs:163 AcceptOrgUserAsync
 3. OrganizationUsers/RestoreUser/v1/RestoreOrganizationUserCommand.cs:557 CheckPoliciesBeforeRestoreAsync <- RestoreUserAsync, RestoreUsersAsync 4. InviteLinks/ConfirmOrganizationInviteLinkCommand.cs:137 RemoveEmergencyAccessIfRequiredAsync <- ConfirmAsync 5. InviteLinks/AcceptOrganizationInviteLinkCommand.cs:115 AcceptExistingOrgUserAsync <- AcceptAsync
 6. InviteLinks/AcceptOrganizationInviteLinkCommand.cs:144 CreateNewMembershipAsync <- AcceptAsync. The policy event handler calls DeleteAllByUserIdsAsync and is wrong here.
+
+### Added after the round 4 runs (not used for grading)
+
+Checked in the source:
+- **N1** cancelling the occurrences also marks their unsent notifications as failed (app/Actions/CancelReminderOccurrences.php:49), and two search jobs, `WithdrawRecordsFromSearch` and `SendRecordsToSearch`, are registered for Laravel Scout (app/Providers/AppServiceProvider.php:263). All three tools found both.

@@ -6,6 +6,31 @@ Each has only a shell, its own copy of the code and its tool's own instructions.
 - `questions.md` the questions, `ground-truth.md` the answers, both written from the source before the agents ran (additions made later are marked there and not used for grading)
 - `runs.tsv` every run, raw totals
 
+## Round 4: the fair comparison, again after changes
+
+Four new questions on four more unused projects, committed with their answers before any run. Two runs per tool (`4` and `4b` in `runs.tsv`), graphwine unchanged at be7376f, after `gw callers` learned to go up to the entry points.
+
+| Tool | Complete answers | Tokens added, run 1 | run 2 | both | Tool calls | Agent time |
+|---|---|---|---|---|---|---|
+| graphwine | 8 of 8 | 113,249 | 105,361 | 218,610 | 40 | 251 s |
+| Graphify | 8 of 8 | 116,525 | 103,945 | 220,470 | 48 | 284 s |
+| grep | 8 of 8 | 122,990 | 120,694 | 243,684 | 43 | 257 s |
+
+| Question (run 1 / run 2) | graphwine | Graphify | grep |
+|---|---|---|---|
+| H1 who records a status change, healthchecks (Python) | 12,061 / 9,490 | 16,164 / 17,897 | 16,697 / 17,379 |
+| P1 what creating a campaign does, gophish (Go) | 32,003 / 31,327 | 30,753 / 28,047 | 36,897 / 31,311 |
+| N1 what deleting a contact does, monica (PHP) | 34,236 / 27,568 | 24,335 / 27,017 | 26,863 / 27,618 |
+| B1 who calls a command, bitwarden (C#) | 34,949 / 36,976 | 45,273 / 30,984 | 42,533 / 44,386 |
+
+Level with Graphify: 1% fewer tokens in total, and cheaper in only 3 of 8 runs. Against grep, 10% fewer and cheaper in 6 of 8 (two of those eight differ by 50 tokens or less).
+graphwine was clearly cheaper on one question, H1, a "who calls this". Graphify was cheaper in all four runs of the two "what does this do" questions.
+In the runs that were read afterwards, graphwine's agents opened the files themselves on top of the `gw trace` answer, so the answer was added to the reading instead of replacing it.
+
+Rounds 3 and 4 together, 16 runs per tool: graphwine 375,339, Graphify 391,378, grep 421,681. That is 4% fewer than Graphify (cheaper in 7 of 16 runs) and 11% fewer than grep (13 of 16).
+
+The no-question calibration was not run again. The one from round 3 is subtracted; agents started round 4 with about 300 tokens more context, the same for every tool, so the differences between tools stand.
+
 ## Round 3: the fair comparison
 
 Four questions on four projects this benchmark had not used, committed with their answers before any run. Each was run twice per tool (`3` and `3b` in `runs.tsv`) with graphwine unchanged at 3908ecf.
@@ -46,7 +71,7 @@ What changed: `--code` on `gw trace` and `gw callers`, long trees cut by depth, 
 
 ## Read with care
 
-- Two runs per cell in round 3, one in the others. The same tool on the same question differed by up to 13,555 tokens (grep on M1), so small leads mean nothing.
+- Two runs per cell in rounds 3 and 4, one in the others. The same tool on the same question differed by up to 13,555 tokens (grep on M1), so small leads mean nothing.
 - Every answer was complete, so this measures cost, not correctness.
-- The questions, the answers and the grading are by graphwine's author's agent. The four round 3 projects had been used earlier to compare the two call graphs, though never with agents or these questions.
+- The questions, the answers and the grading are by graphwine's author's agent. The round 3 and 4 projects had been used earlier to compare the two call graphs, though never with agents or these questions.
 - Agents still read much of the code themselves after the graph's answer, and that is most of the tokens in every arm.
