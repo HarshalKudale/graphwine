@@ -1,5 +1,6 @@
 """Index a service: parse changed files, resolve calls, find entry points, merge per-entry maps
 into one vine, lay it out in 2D and save everything to .graphwine/graph.db."""
+import gc
 import hashlib
 import json
 import marshal
@@ -304,6 +305,16 @@ def _parse_all(paths, size):
 
 def ensure(root, libs=None, force=False, quiet=False):
     """Bring the index up to date. Cheap when nothing changed: one stat per file."""
+    on = gc.isenabled()
+    gc.disable()  # a build makes millions of objects that all stay: collecting in between only costs time
+    try:
+        return _ensure(root, libs, force)
+    finally:
+        if on:
+            gc.enable()
+
+
+def _ensure(root, libs, force):
     t0 = time.time()
     con = connect(root)
     roots = get_roots(con, root, libs)
@@ -320,7 +331,7 @@ def ensure(root, libs=None, force=False, quiet=False):
         con.execute("delete from files where path=?", (p,))
     row = con.execute("select v from meta where k='skipped'").fetchone()
     skipped = {p: why for p, why in (json.loads(row[0]) if row else {}).items() if p in on_disk and p not in changed}
-    unread = set()
+    unread, same = set(), 0
     for p, data, why in _parse_all(list(changed), sum(on_disk[p][1] for p in changed)):
         m, s, lib = on_disk[p]
         if why:
@@ -329,10 +340,16 @@ def ensure(root, libs=None, force=False, quiet=False):
             unread.add(p)
             con.execute("delete from files where path=?", (p,))
             continue
+        if not force and p in known and not why:
+            old = con.execute("select data from files where path=?", (p,)).fetchone()
+            if old and (old[0] == data or len(changed) < 200 and marshal.loads(zlib.decompress(old[0])) == marshal.loads(zlib.decompress(data))):  # touched, or checked out again: nothing in it that the graph is made of changed
+                con.execute("update files set mtime=?, size=? where path=?", (m, s, p))
+                same += 1
+                continue
         con.execute("insert or replace into files values(?,?,?,?,?)", (p, m, s, lib, data))
     changed = [p for p in changed if p not in unread]
     con.execute("insert or replace into meta values('skipped', ?)", (json.dumps(skipped),))
-    if not changed and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
+    if len(changed) == same and not gone and con.execute("select count(*) from nodes").fetchone()[0]:
         con.commit()
         return con, 0
     files = [(r[0], r[1], marshal.loads(zlib.decompress(r[2]))) for r in con.execute("select path, lib, data from files")]
@@ -400,6 +417,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin):
         self.nodes = {}           # key -> node dict
         self.edges = {}           # (src,dst,kind) -> edge
         self.ext_supers = {}      # fqn -> external super names
+        self._imps = {}
+        self._topnames = {nm for _, nm in self.kttop}
         self.resolve_supers()
         self.go_satisfy()
         self._rt, self._sups = {}, {}
@@ -429,6 +448,21 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin):
         return meta
 
     # ---------- types ----------
+    def import_index(self, ctx):
+        """({last name: [import]}, [star import prefixes, with the dot]) of the file a type is in."""
+        hit = self._imps.get(ctx["file"]) if "file" in ctx else None
+        if hit is None:
+            named, stars = {}, []
+            for i in ctx["imports"]:
+                if i.endswith(".*"):
+                    stars.append(i[:-1])
+                else:
+                    named.setdefault(i.rpartition(".")[2], []).append(i)
+            hit = named, stars
+            if "file" in ctx:
+                self._imps[ctx["file"]] = hit
+        return hit
+
     def resolve_type(self, name, ctx):
         if not name:
             return None
@@ -470,13 +504,8 @@ class Graph(TSMixin, PyMixin, GoMixin, KtMixin, CsMixin, PhpMixin):
                     break
                 enc = enc.rpartition(".")[0] if "." in enc[len(ctx["pkg"]) + 1:] else ""
             if cand is None:
-                for imp in ctx["imports"]:
-                    if imp.endswith("." + head) and imp in self.types:
-                        cand = imp
-                        break
-                    if imp.endswith(".*") and imp[:-2] + "." + head in self.types:
-                        cand = imp[:-2] + "." + head
-                        break
+                named, stars = self.import_index(ctx)
+                cand = next((i for i in named.get(head, ()) if i in self.types), None) or next((p + head for p in stars if p + head in self.types), None)
             if cand is None and (ctx.get("cs") or ctx.get("php")) and rest:  # Users.Helper, from a namespace next to this one
                 for p in [ctx["pkg"]] + [i[:-2] for i in ctx["imports"]]:
                     if p + "." + raw in self.types:

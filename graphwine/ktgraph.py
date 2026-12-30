@@ -67,12 +67,15 @@ class KtMixin:
 
     def kt_topfn(self, name, ctx):
         """The file containers a bare top-level name can mean here: imported, same package, or star-imported."""
-        name2 = ctx.get("aliases", {}).get(name, "").rpartition(".")
-        for imp in ([name2[0] + "." + name2[2]] if name2[2] else []) + [i for i in ctx["imports"] if i.endswith("." + name)]:
+        al = ctx.get("aliases", {}).get(name)
+        if al is None and name not in self._topnames:
+            return [], name
+        named, stars = self.import_index(ctx)
+        for imp in ([al] if al else []) + named.get(name, []):
             pk, _, nm = imp.rpartition(".")
             if (pk, nm) in self.kttop:
                 return self.kttop[(pk, nm)], nm
-        for pk in [ctx["pkg"]] + [i[:-2] for i in ctx["imports"] if i.endswith(".*")]:
+        for pk in [ctx["pkg"]] + [p[:-1] for p in stars]:
             if (pk, name) in self.kttop:
                 return self.kttop[(pk, name)], name
         return [], name
@@ -117,8 +120,8 @@ class KtMixin:
             if "." not in enc[len(ctx["pkg"]) + 1:]:
                 break
             enc = enc.rpartition(".")[0]
-        for imp in ctx["imports"] if not hits and not ctx.get("cs") else ():  # import app.Database.query, a member of an object
-            if imp.endswith("." + name) and imp.rpartition(".")[0] in self.types:
+        for imp in self.import_index(ctx)[0].get(name, ()) if not hits and not ctx.get("cs") else ():  # import app.Database.query, a member of an object
+            if imp.rpartition(".")[0] in self.types:
                 hits = self.lookup(imp.rpartition(".")[0], name, argc)
         if not hits:
             cs, nm = self.kt_topfn(name, ctx)

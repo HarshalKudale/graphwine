@@ -1,4 +1,5 @@
 """gw: query the vine. Output is plain, short text by default; --json for tools."""
+import gc
 import argparse
 import json
 import os
@@ -22,16 +23,24 @@ class G:
     def __init__(self, root, con):
         self.root, self.con = root, con
         con.row_factory = sqlite3.Row
+        gc.disable()  # every row stays in memory: collecting while they load only costs time
+        try:
+            self._load(con)
+        finally:
+            gc.freeze()
+            gc.enable()
+
+    def _load(self, con):
         self.n = {r["id"]: dict(r) for r in con.execute("select * from nodes")}
         for v in self.n.values():
-            v["params"] = json.loads(v["params"])
-            v["entries"] = json.loads(v["entries"])
-            v["tags"] = json.loads(v["tags"])
+            for k in ("params", "entries", "tags"):
+                v[k] = json.loads(v[k]) if v[k] != "[]" else []
+        no = frozenset()
         self.out, self.inn = defaultdict(list), defaultdict(list)
         for r in con.execute("select * from edges"):
             e = dict(r)
-            e["req"] = frozenset(x for x in (e.get("req") or "").split(",") if x)
-            e["off"] = frozenset(x for x in (e.get("off") or "").split(",") if x)
+            e["req"] = frozenset(x for x in e["req"].split(",") if x) if e.get("req") else no
+            e["off"] = frozenset(x for x in e["off"].split(",") if x) if e.get("off") else no
             e["lines"] = [int(x) for x in (e.get("lines") or "").split(",") if x] or ([e["line"]] if e["line"] else [])
             self.out[e["src"]].append(e)
             self.inn[e["dst"]].append(e)

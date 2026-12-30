@@ -170,8 +170,8 @@ class PhpMixin:
             x = al + ("." + rest if rest else "")
             return x if x in self.types else None
         if rest:
-            for i in ctx["imports"]:
-                if i.endswith("." + head) and i + "." + rest in self.types:
+            for i in self.import_index(ctx)[0].get(head, ()):
+                if i + "." + rest in self.types:
                     return i + "." + rest
             if ctx["pkg"] + "." + x in self.types:
                 return ctx["pkg"] + "." + x
@@ -191,8 +191,10 @@ class PhpMixin:
 
     def php_fn(self, name, ctx):
         """[(method, key)] of a plain function."""
-        for i in ctx["imports"]:
-            if i.endswith("." + name) and (i.rpartition(".")[0], name) in self.kttop:
+        if name not in self._topnames:
+            return []
+        for i in self.import_index(ctx)[0].get(name, ()):
+            if (i.rpartition(".")[0], name) in self.kttop:
                 return [h for c in self.kttop[(i.rpartition(".")[0], name)] for h in self.lookup(c, name, -1)][:1]
         for pk in (ctx["pkg"], ""):
             hs = [h for c in self.kt_near(self.kttop.get((pk, name), ()), ctx) for h in self.lookup(c, name, -1) if self.types[c].get("php")]
