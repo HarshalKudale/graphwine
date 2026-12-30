@@ -7,11 +7,12 @@ import tempfile
 import unittest
 
 from graphwine import build
+from tests.test_find import gw
 from tests.test_ruby import run
 
 RUBY = {
     "Gemfile": "gem 'rails'\n",
-    "config/routes.rb": "Rails.application.routes.draw do\n  post '/votes' => 'votes#create'\nend\n",
+    "config/routes.rb": "Rails.application.routes.draw do\n  post '/votes' => 'votes#create'\n  post '/ballots/:id/close' => 'ballots#close'\nend\n",
     "app/models/application_record.rb": "class ApplicationRecord < ActiveRecord::Base\nend\n",
     "app/models/vote.rb": """class Vote < ApplicationRecord
   def self.on(user)
@@ -34,6 +35,7 @@ RUBY = {
 end
 """,
     "app/controllers/votes_controller.rb": "class VotesController < ApplicationController\n  def create\n    Vote.on(1)\n  end\nend\n",
+    "app/controllers/ballots_controller.rb": "class BallotsController < ApplicationController\n  def close\n    1\n  end\nend\n",
     "spec/models/vote_spec.rb": "describe Vote do\n" + "".join(f"  it 'case {i}' do\n    Vote.on({i})\n  end\n" for i in range(5)) + "end\n",
 }
 DEEP = "class Deep\n  def go\n" + "".join(f"    first_{i}\n" for i in range(9)) + "    the_last\n  end\n" + "".join(
@@ -120,6 +122,13 @@ class TreeTest(unittest.TestCase):
         out = run(self.rb, "callers", "Vote.on", "--code")
         self.assertIn("3     Vote.on(1)", out)
         self.assertNotIn("Vote.on(2)", out)
+
+    def test_routes_as_people_write_them(self):
+        for ref in ("POST /ballots/{id}/close", "POST /ballots/:id/close", "post /ballots/:ballot_id/close", "/ballots/12/close", "/ballots/<int:id>/close", "/:id/close"):
+            self.assertIn("BallotsController.close", run(self.rb, "trace", ref))
+        code, out = gw(self.rb, "trace", "POST /ballots/:id/shut")
+        self.assertNotEqual(0, code)
+        self.assertIn("POST /ballots/{id}/close", out)
 
     def test_rust_builders(self):
         out = run(self.rs, "trace", "main")

@@ -85,16 +85,29 @@ class G:
         nodes = [v for v in self.n.values() if kinds is None or v["kind"] in kinds]
         if re.match(r"[\w\\]+(::|#|->|\\)[^\s/]+$", ref):  # Api::OrdersController#pay, Store::new, App\\Models\\Order->total
             ref = re.sub(r"::|#|->|\\", ".", re.sub(r"\(.*", "", ref))
-        rm = re.match(r"(?:([A-Z]+) )?(/\S*)$", ref)
+        rm = re.match(r"(?:([A-Za-z]+) +)?(/\S*)$", ref)
 
         def route(v):  # 'POST /login' for a handler labelled 'GET|POST /login, /signin', and /items for /items/
             if not rm or v["kind"] != "entry" or g_kind(self, v) != "http":
                 return False
             verbs, paths = label_routes(v["label"])
-            return (not rm.group(1) or bool(verbs & {"ANY", rm.group(1)})) and rm.group(2).rstrip("/") in [p.rstrip("/") for p in paths]
+            return (not rm.group(1) or bool(verbs & {"ANY", rm.group(1).upper()})) and fits(rm.group(2).rstrip("/"), [p.rstrip("/") for p in paths])
+
+        def route_as(how):
+            def t(v):
+                nonlocal fits
+                fits = how
+                return route(v)
+            return t
+        fits = lambda want, paths: want in paths
+        # /orders/:id, /orders/<int:id>, /orders/[id] and /orders/12 are all /orders/{order_id}
+        shape = lambda p, num=False: "/".join("{}" if re.match(r"[:{<\[$*]", s) or num and s.isdigit() else s for s in p.split("?")[0].split("/"))
         tries = [
             lambda v: v["label"] == ref or v["label"].endswith(" " + ref),
-            route,
+            route_as(lambda want, paths: want in paths),
+            route_as(lambda want, paths: shape(want) in [shape(p) for p in paths]),
+            route_as(lambda want, paths: shape(want, True) in [shape(p) for p in paths]),
+            route_as(lambda want, paths: len(want) > 1 and any(shape(p).endswith(shape(want, True)) for p in paths)),  # without the /api it is mounted under
             lambda v: v["name"] == ref,
             lambda v: v["name"].endswith("." + ref),
             lambda v: v["key"] == ref or v["key"].split("(")[0].replace("#", ".").endswith(ref),
@@ -111,6 +124,12 @@ class G:
         hits = self.resolve(ref, kinds)
         if not hits:
             near = self.similar(ref)
+            words = [w for w in re.split(r"[^\w-]+", ref.partition("/")[2]) if len(w) > 2 and not w.isdigit()] if "/" in ref else []
+            if words:
+                hit = [(sum(w in v["label"] for w in words), v["label"]) for v in self.n.values() if v["kind"] == "entry" and "/" in v["label"]]
+                near = [x for n, x in sorted(hit, key=lambda h: (-h[0], len(h[1]))) if n][:6] or near
+                if near and "/" in near[0]:
+                    fail(f"no route matches '{ref}'. Close routes: {', '.join(near)}")
             fail(f"no function matches '{ref}'. " + (f"Close names: {', '.join(near)}" if near else f"Try: gw find {ref}"))
         if len(hits) > 1:
             # an interface method and its implementations are one function to the caller: pick the impl
@@ -844,9 +863,18 @@ def tree(g, i, side, depth, args):
     return best
 
 
+def around(g, i):
+    """What a framework runs around every request to this action because a parent class says so: the edges are on the
+    line the action is defined on and lead to another file."""
+    v = g.n[i]
+    if v["kind"] != "entry":
+        return []
+    return [e["dst"] for e in g.out[i] if e["line"] == v["line"] and e["kind"] == "call" and g.n[e["dst"]]["file"] not in (None, "", v["file"])]
+
+
 def _tree(g, i, side, depth, args):
     lines, seen, files = [], set(), set()
-    more = [0]
+    more, hide = [0], set()
 
     def at(rel, ln):
         """The path in full the first time a file comes up, its name after that."""
@@ -885,6 +913,8 @@ def _tree(g, i, side, depth, args):
             hidden = []
         for e in es:
             y = e[side]
+            if x == i and y in hide:
+                continue
             blocked = gate & (e.get("off", frozenset()) if side == "src" else e.get("req", frozenset()))
             if blocked:  # this caller passes the flag the call below needs as false or empty
                 lines.append(f"{prefix}{g.n[y]['name']} {y} {L(e)} ✗ passes {', '.join(sorted(blocked))} as false/empty, so not this way")
@@ -918,6 +948,11 @@ def _tree(g, i, side, depth, args):
             nf = len({g.n[e["src"]]["file"] for e in hidden})
             lines.append(f"{prefix}{len(hidden)} tests in {nf} file{'s' if nf != 1 else ''} (gw tests {g.n[x]['name']}, or --all)")
     seen.add(i)
+    shared = around(g, i) if side == "dst" and not args.all else []
+    if len(shared) > 2:
+        seen.update(shared)
+        lines.append("  around every request: " + ", ".join(f"{g.n[x]['name']} {x}" for x in shared) + " (--all shows inside)")
+        hide.update(shared)
     rec(i, 0, "  ")
     return lines, more[0]
 
@@ -929,13 +964,27 @@ def path_code(g, i, side, depth, args):
     """--code: the source of the functions in the tree, nearest first, so they need no separate reads. Long ones are
     cut, and what a request does before its action (filters, middleware) and tests are left out."""
     out, left, names = [], CODE_LINES, []
-    todo = sorted(((d, n) for n, (d, k) in enumerate((v[0], k) for k, v in walk(g, i, side, depth).items())))
-    ids = list(walk(g, i, side, depth))
-    ln0 = g.n[i]["line"]
-    skip = {e["dst"] for e in g.out[i] if side == "dst" and e["line"] == ln0 and g.n[e["dst"]]["file"] != g.n[i]["file"]}
-    for d, n in todo:
-        v = g.n[ids[n]]
-        if not v["file"] or v["kind"] == "test" or v["sub"] == "abstract" or ids[n] in skip:
+    shared = set(around(g, i)) if side == "dst" else set()
+    shared = shared if len(shared) > 2 else set()
+    dist, q, live = {i: 0}, deque([i]), set()
+    reach = walk(g, i, side, depth)
+    while q:
+        x = q.popleft()
+        for e in g.out[x] if side == "dst" else g.inn[x]:
+            y = e[side]
+            if y in reach and y not in dist and y not in shared:
+                dist[y] = dist[x] + 1
+                q.append(y)
+    if side == "dst":  # what writes or triggers something comes before helpers that only read or format
+        q = deque(x for x in dist if g.n[x]["kind"] == "ext" and ext_verb(g.n[x]) != "reads" or x != i and g.n[x]["kind"] == "entry")
+        while q:
+            x = q.popleft()
+            if x not in live:
+                live.add(x)
+                q += [e["src"] for e in g.inn[x] if e["src"] in dist]
+    for d, k in sorted((d + (0 if side == "src" or k in live or not d else 100), k) for k, d in dist.items()):
+        v = g.n[k]
+        if not v["file"] or v["kind"] == "test" or v["sub"] == "abstract":
             continue
         t = _filetext(g, v["file"])[v["line"] - 1:v["end"]]
         if len(t) <= (3 if d > 1 else 1) and d:  # the tree says all there is to a one-line helper
