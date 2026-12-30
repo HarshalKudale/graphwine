@@ -23,6 +23,18 @@ Read from the source with grep only, before any agent ran. An answer is *complet
 
 **A2** 1. kv::Cmd::run (loads key, host id, opens kv db); empty namespace rejected; value from argument or stdin 2. KvStore::set 3. push_record: last() for the index, encrypt, SqliteStore push to the record store 4. then kv_db.save to the kv database
 
+## Round 3
+
+**E1** (src/) 1. CheckoutModel.OnPost (Web/Pages/Basket/Checkout.cshtml.cs:43), [Authorize] 2. SetBasketModelAsync -> GetOrCreateBasketForUser (adds an empty Basket if the user has none) 3. invalid form -> BadRequest, nothing below runs
+4. BasketService.SetQuantities: updates quantities, removes items at 0, UpdateAsync(basket) 5. OrderService.CreateOrderAsync: loads basket and catalog items, AddAsync(order) with its items 6. BasketService.DeleteBasketAsync: DeleteAsync(basket) 7. empty basket -> EmptyBasketOnCheckoutException, caught, redirect to /Basket/Index: no order, basket kept (SetQuantities has already saved) 8. success -> redirect to Success.
+
+**M1** (server/api/) 1. UpdateMemo, PATCH /api/{memo.name=memos/*} (memo_service.go:351) 2. SetMemoAttachments, PATCH /api/{name=memos/*}/attachments (memo_attachment_service.go:21, :60) 3. SetMemoRelations, PATCH /api/{name=memos/*}/relations (memo_relation_service.go:15, :50)
+4. they call dispatchMemoUpdatedSideEffects -> DispatchMemoUpdatedWebhook -> dispatchMemoRelatedWebhook -> webhook.PostAsync 5. when someone other than the creator edits: UpdateMemo -> finishDelegatedMemoUpdate -> dispatchMemoUpdatedWebhookAsCreator (memo_service.go:542), and dispatchMemoRelatedWebhook switches to the same function for the other two (memo_service_webhooks.go:98) 6. only if the memo's creator has webhooks; as-creator also needs the creator active and able to read the memo. Creating, deleting or commenting sends other events and is wrong here.
+
+**V1** (app/) 1. plugins/magic-keys.client.ts:36 defaultPublishDialog, the `c` key when signed in and not typing 2. pages/intent/post.vue:9, opening the intent/post page 3. StatusActionsMore.vue:102 delete and re-draft 4. StatusActionsMore.vue:117 reply (when not on the details view) 5. StatusActionsMore.vue:122 editStatus 6. mentionUser (composables/masto/statusDrafts.ts:195) from StatusActionsMore.vue:288 and AccountMoreButton.vue:89 7. privateMentionUser (statusDrafts.ts:201) from AccountMoreButton.vue:96.
+
+**R1** (app/) 1. api/v1/statuses_controller.rb:88 destroy, DELETE /api/v1/statuses/:id 2. api/v1/statuses/reblogs_controller.rb:30 destroy, POST /api/v1/statuses/:status_id/unreblog 3. models/admin/moderation_action.rb:58 handle_delete!, POST to the account's moderation action (admin/accounts/moderation_actions_controller.rb:28), type delete 4. services/account_statuses_cleanup_service.rb:18 <- Scheduler::AccountsStatusesCleanupScheduler (every minute) 5. workers/scheduler/user_cleanup_scheduler.rb:31 <- Scheduler::UserCleanupScheduler (daily). Direct RemoveStatusService calls are not enqueues.
+
 ## Added after the runs (not used for grading)
 
 The agents found true things this key had missed. Checked in the source:
