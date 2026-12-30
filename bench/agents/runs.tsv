@@ -47,3 +47,15 @@ round	question	arm	total_tokens	tool_calls	seconds	answer
 3	R1	graphwine	50461	4	25.5	complete
 3	R1	graphify	54211	3	28.7	complete
 3	R1	grep	52239	4	21.3	complete
+3b	E1	graphwine	52088	2	23.8	complete
+3b	E1	graphify	56422	4	29.9	complete
+3b	E1	grep	55362	2	25.9	complete
+3b	M1	graphwine	70330	9	43.6	complete
+3b	M1	graphify	69056	8	42.9	complete
+3b	M1	grep	63456	5	25.8	complete
+3b	V1	graphwine	48320	2	19.0	complete
+3b	V1	graphify	47315	4	24.1	complete
+3b	V1	grep	52664	5	27.9	complete
+3b	R1	graphwine	50685	5	29.1	complete
+3b	R1	graphify	49795	5	25.1	complete
+3b	R1	grep	52342	4	23.1	complete

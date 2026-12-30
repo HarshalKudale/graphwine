@@ -110,6 +110,8 @@ def main():
             for t, (cmd, index, out) in tools.items():
                 d = dirs[t] = os.path.join(tmp, t, name)
                 shutil.copytree(repo, d, ignore=SKIP, symlinks=True)
+                with open(os.path.join(d, ".ignore"), "a", encoding="utf8") as f:  # or Graphify's text search prints its own graph.json, megabytes on one line
+                    f.write("\n.graphwine/\ngraphify-out/\n")
                 sec, text, mem, rc = run(cmd + index, d)
                 if rc or not os.path.isdir(os.path.join(d, out)):
                     sys.exit(f"{t} could not index {name}: {text[-400:]}")
