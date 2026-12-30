@@ -4,7 +4,7 @@ import os
 import re
 from collections import defaultdict
 
-CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".cs", ".php")
+CODE_EXTS = (".java", ".kt", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".cs", ".php", ".rs")
 CODE_GLOBS = ["*" + e for e in CODE_EXTS]  # git pathspecs for `gw changed`
 
 

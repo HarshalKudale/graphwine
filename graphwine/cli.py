@@ -685,7 +685,7 @@ def cmd_src(args):
 
 def full_sig(v):
     """Untruncated TS signature (inline object types and defaults kept); other languages unchanged."""
-    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs", ".php")) or not v.get("params") and "(" not in v["sig"]:
+    if not v.get("file") or v["file"].endswith((".java", ".kt", ".py", ".go", ".cs", ".php", ".rs")) or not v.get("params") and "(" not in v["sig"]:
         return v["sig"]
     from .build import ts_param
     head = v["sig"].split("(", 1)[0]
@@ -1693,6 +1693,8 @@ def cmd_apis(args):
         elif v["file"].endswith(".py"):  # what the client sends: not injected dependencies, the session or the request object
             ps = ", ".join(p[1] + (f": {p[0]}" if p[0] else "") for p in v["params"]
                            if "Depends" not in p[2] and p[1] not in ("request", "response", "background_tasks") and not re.search(r"\b(Request|Response|BackgroundTasks|\w*Session)$", p[0]))
+        elif v["file"].endswith(".rs"):
+            ps = ", ".join(f"{p[1]}: {p[0]}" for p in v["params"])
         elif v["file"].endswith(".php"):
             ps = ", ".join((p[0].split(".")[-1] + " " if p[0] else "") + "$" + p[1] for p in v["params"])
         else:  # Nest: the request parts only; Express handlers take (req, res)
@@ -1879,7 +1881,7 @@ def cmd_stack(args):
     text = go_trace(py_trace(text))
     # Java 9+ may put a module or class loader before the class: at java.base/java.lang.Thread.run(..), at app//com.x.Y.m(..)
     fr = re.compile(r"at\s+(?:[\w.$-]*(?:@[\w.-]+)?/{1,2})?([\w.$]+)\.([\w$<>]+)\(([^):]*):?(\d+)?\)")
-    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs|php)):(\d+)(?::\d+)?\)?")
+    nfr = re.compile(r"at\s+(?:async\s+)?(?:(?:new\s+)?([^\s(]+(?:\s\[as \w+\])?)\s+\()?(?:file://)?([^\s()]+?\.(?:[mc]?[tj]sx?|py|go|cs|php|rs)):(\d+)(?::\d+)?\)?")
     allfiles = {v["file"] for v in g.n.values() if v["file"]}
 
     def node_file(p):

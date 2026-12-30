@@ -205,6 +205,16 @@ def php_cmds(tests, stop):
     return out
 
 
+def rs_cmds(tests, stop):
+    """tests: [(abs file, function)] -> one `cargo test` per crate, and per file under tests/."""
+    by = {}
+    for f, fn in tests:
+        d = _up(os.path.dirname(f), stop, ("Cargo.toml",))[0] or stop
+        rel = os.path.relpath(f, d).replace(os.sep, "/").split("/")
+        by.setdefault((d, rel[1].replace(".rs", "") if rel[0] == "tests" and len(rel) > 1 else ""), set()).add(fn)
+    return [_cd(d, "cargo test" + (f" --test {t}" if t else "") + (" -- " + " ".join(shlex.quote(n) for n in sorted(ns)) if len(ns) <= 12 else "")) for (d, t), ns in sorted(by.items())]
+
+
 def go_cmds(tests, stop):
     """tests: [(abs file, type or '', function)] -> [command], one per package, with the build tags its files ask for."""
     groups = {}
@@ -237,7 +247,7 @@ def commands(g, test_ids):
     """Run commands for these test nodes of graph g."""
     from .services import repo_top
     stop = repo_top(g.root)
-    java, ts, py, go, cs, ph = [], [], [], [], [], []
+    java, ts, py, go, cs, ph, rs = [], [], [], [], [], [], []
     for t in test_ids:
         v = g.n.get(t)
         if not v or not v["file"]:
@@ -246,6 +256,8 @@ def commands(g, test_ids):
         if f.endswith((".java", ".kt")):
             cls, _, meth = v["name"].rpartition(".")
             java.append((f, cls.split(".")[-1], meth))
+        elif f.endswith(".rs"):
+            rs.append((f, v["short"]))
         elif f.endswith(".php"):
             ph.append((f, v["short"]))
         elif f.endswith(".cs"):
@@ -259,4 +271,4 @@ def commands(g, test_ids):
             py.append((f, c["name"] if c and c["line"] > 1 else "", v["short"]))  # the module's own container starts at line 1
         else:
             ts.append(f)
-    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop) + php_cmds(ph, stop)
+    return java_cmds(java, stop) + ts_cmds(sorted(set(ts)), stop) + py_cmds(py, stop) + go_cmds(go, stop) + cs_cmds(cs, stop) + php_cmds(ph, stop) + rs_cmds(rs, stop)
